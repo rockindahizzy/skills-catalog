@@ -114,6 +114,23 @@ Two judgment calls inside that:
   changed and removed between consecutive versions, derived by comparing file
   digests. PRD Goal 2 asks for the change to be *visible*; retaining rows and
   calling it history would meet the letter of it and not the point.
+- **Concurrent publishes retry instead of failing.** Version numbers are
+  read-then-incremented, so two publishes of the same skill can compute the same
+  next number. The unique constraint on `(skill_name, version)` is what makes
+  that safe — the database rejects the loser rather than letting the history
+  fork — and the loser then opens a fresh transaction, re-reads, and takes the
+  next free number. Because the retry re-runs the identical-content check, two
+  developers publishing the *same* bytes concurrently end with one version
+  rather than two identical ones. Only sustained contention raises, as
+  `PublishConflict`, and nothing is stored when it does.
+
+  The residual: an attempt cannot tell a version conflict from any other
+  constraint violation without parsing dialect-specific error text, which is
+  exactly the kind of backend coupling the rest of the design avoids. So any
+  database integrity error is retried. A genuine constraint bug would therefore
+  be attempted five times before surfacing — wasteful, but it still surfaces,
+  and it cannot silently succeed. Choosing a bounded waste over dialect-specific
+  string matching is the trade I made; a test pins that behaviour.
 
 ## Deliberately not built
 
@@ -168,11 +185,6 @@ The PRD leaves this open as a judgment call. Ranked, with reasoning:
   test-enforced, but "no dialect-specific code" is an argument, not a passing
   test on a second backend. Parameterising the suite over two database URLs is
   maybe an hour, and until that is done the claim is one step short of proven.
-- **Concurrency.** Two simultaneous publishes of the same name could both
-  compute version N+1. The unique constraint on `(skill_name, version)` means
-  the database rejects the loser rather than corrupting anything, but the user
-  sees an opaque error instead of a retry. A small retry loop around the insert
-  would close it; I left it because it cannot silently do the wrong thing.
 - **Large-file handling.** `get_skill` inlines text files up to 20 KB and tells
   the assistant to use `install_skill` beyond that, which is a reasonable guard
   but not a real streaming story.

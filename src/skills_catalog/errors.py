@@ -46,6 +46,26 @@ class VersionNotFound(CatalogError):
         self.available = available
 
 
+class PublishConflict(CatalogError):
+    """Concurrent publishes kept taking the version number this one computed.
+
+    Version numbers are read-then-incremented, so two publishes of the same
+    skill can compute the same next number. The unique constraint on
+    ``(skill_name, version)`` means the database rejects the loser rather than
+    letting the history fork, and the loser retries. This is raised only when
+    every retry lost, which in practice means sustained contention on one skill
+    rather than an ordinary collision.
+    """
+
+    def __init__(self, name: str, attempts: int) -> None:
+        super().__init__(
+            f"Could not publish {name!r}: another publish took the next version number on "
+            f"each of {attempts} attempts. Nothing was stored. Try again."
+        )
+        self.name = name
+        self.attempts = attempts
+
+
 class IntegrityError(CatalogError):
     """Stored content does not match the digest recorded when it was published.
 

@@ -14,11 +14,18 @@ from pathlib import Path
 from types import TracebackType
 
 from sqlalchemy import Engine
+from sqlalchemy.exc import IntegrityError as DatabaseIntegrityError
 
 from . import repository as repo
 from .db import create_db_engine, create_session_factory, ensure_schema, session_scope
 from .digest import digest_files
-from .errors import IntegrityError, SkillNotFound, ValidationError, VersionNotFound
+from .errors import (
+    IntegrityError,
+    PublishConflict,
+    SkillNotFound,
+    ValidationError,
+    VersionNotFound,
+)
 from .manifest import (
     MANIFEST_PATH,
     Manifest,
@@ -35,6 +42,12 @@ from .results import (
     VersionInfo,
 )
 from .search import LikeSearchIndex, SearchIndex
+
+#: How many times a publish retries when a concurrent publish takes the version
+#: number it computed. Contention on a single skill name is rare -- publishing is
+#: a deliberate human act -- so a small bound is plenty, and exhausting it means
+#: something is wrong rather than busy.
+PUBLISH_ATTEMPTS = 5
 
 
 class Catalog:
@@ -108,6 +121,34 @@ class Catalog:
         parsed = parse_manifest(payload_files[MANIFEST_PATH].decode("utf-8"))
         shas, digest = digest_files(payload_files)
 
+        # Version numbers are read-then-incremented, so two concurrent publishes
+        # of the same skill can compute the same next number. The unique
+        # constraint on (skill_name, version) makes the database reject the loser
+        # instead of letting the history fork, and each retry opens a fresh
+        # transaction that re-reads the latest version and takes the next free
+        # number. Retrying also re-runs the identical-content check, so losing to
+        # a concurrent publish of the *same* bytes correctly becomes a no-op
+        # rather than a duplicate version.
+        conflict: DatabaseIntegrityError | None = None
+        for _ in range(PUBLISH_ATTEMPTS):
+            try:
+                return self._publish_once(parsed, payload_files, shas, digest)
+            except DatabaseIntegrityError as exc:
+                conflict = exc
+        raise PublishConflict(parsed.name, PUBLISH_ATTEMPTS) from conflict
+
+    def _publish_once(
+        self,
+        parsed: Manifest,
+        payload_files: dict[str, bytes],
+        shas: dict[str, str],
+        digest: str,
+    ) -> PublishResult:
+        """One attempt at the insert, in its own transaction.
+
+        Raises ``sqlalchemy.exc.IntegrityError`` if a concurrent publish took the
+        version number this attempt computed; the caller retries.
+        """
         with session_scope(self._sessions) as session:
             latest = repo.latest_version(session, parsed.name)
 
@@ -207,19 +248,7 @@ class Catalog:
     def list_skills(self, limit: int = 50) -> list[SearchHit]:
         """Everything in the catalog, newest first."""
         with session_scope(self._sessions) as session:
-            index = self._search_index
-            if hasattr(index, "list_all"):
-                return index.list_all(session, limit)
-            return [
-                SearchHit(
-                    name=v.skill_name,
-                    description=v.description,
-                    latest_version=v.version,
-                    published_at=repo.as_utc(v.published_at),
-                    score=0.0,
-                )
-                for v in repo.latest_versions(session)[:limit]
-            ]
+            return self._search_index.list_all(session, limit)
 
     def count(self) -> int:
         with session_scope(self._sessions) as session:

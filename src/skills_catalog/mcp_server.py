@@ -27,7 +27,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from .errors import CatalogError
+from .errors import CatalogError, PublishConflict
 from .results import SkillPayload
 from .service import Catalog
 
@@ -240,6 +240,11 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
                 manifest=manifest,
                 files=encoded or None,
             )
+        except PublishConflict as exc:
+            # Not a rejection -- the skill was fine, the timing was not. Worded so
+            # the assistant retries rather than telling the developer to fix
+            # something that is not broken.
+            return str(exc)
         except CatalogError as exc:
             # FR-01 AC3: the explanation is the value here, so it is passed
             # through verbatim for the assistant to relay.

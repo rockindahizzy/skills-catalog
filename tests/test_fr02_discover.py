@@ -120,3 +120,53 @@ def test_search_only_looks_at_the_latest_version(catalog: Catalog, tmp_path: Pat
     )
 
     assert catalog.search("sasquatch") == []
+
+
+class RecordingIndex:
+    """A SearchIndex implementation that is not the default one.
+
+    Exists to prove the port is a port: the service must route both questions
+    through whatever index it was given, with no feature detection and no
+    fallback to its own queries.
+    """
+
+    def __init__(self) -> None:
+        self.searched: list[tuple[str, int]] = []
+        self.listed: list[int] = []
+
+    def search(self, session, query: str, limit: int = 10):
+        self.searched.append((query, limit))
+        return []
+
+    def list_all(self, session, limit: int = 50):
+        self.listed.append(limit)
+        return []
+
+
+def test_search_and_list_both_route_through_the_injected_index(db_url: str) -> None:
+    index = RecordingIndex()
+
+    with Catalog.open(db_url, search_index=index) as catalog:
+        catalog.publish(
+            manifest="---\nname: ignored\ndescription: Never searched directly.\n---\n\nbody\n"
+        )
+        assert catalog.search("anything", limit=3) == []
+        assert catalog.list_skills(limit=7) == []
+
+    assert index.searched == [("anything", 3)]
+    assert index.listed == [7]
+
+
+def test_the_default_index_satisfies_the_whole_protocol(db_url: str) -> None:
+    """A stricter check than duck typing: both methods, callable, correct shape."""
+    from skills_catalog.search import LikeSearchIndex, SearchIndex
+
+    index: SearchIndex = LikeSearchIndex()
+
+    with Catalog.open(db_url, search_index=index) as catalog:
+        catalog.publish(
+            manifest="---\nname: real\ndescription: A genuinely published skill.\n---\n\nbody\n"
+        )
+
+        assert [hit.name for hit in catalog.search("genuinely")] == ["real"]
+        assert [hit.name for hit in catalog.list_skills()] == ["real"]

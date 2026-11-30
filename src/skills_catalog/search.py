@@ -60,6 +60,16 @@ class SearchIndex(Protocol):
     """The port. Implementations may use anything, including a separate engine."""
 
     def search(self, session: Session, query: str, limit: int = 10) -> list[SearchHit]:
+        """Skills matching a described need, best first. Empty when nothing matches."""
+        ...
+
+    def list_all(self, session: Session, limit: int = 50) -> list[SearchHit]:
+        """Every skill, newest first.
+
+        Part of the port rather than an extra an implementation may happen to
+        provide: "what is in the catalog?" is a question any index has to answer,
+        and leaving it out meant the service layer had to feature-detect it.
+        """
         ...
 
 
@@ -121,7 +131,7 @@ class LikeSearchIndex:
         return hits[:limit]
 
     def list_all(self, session: Session, limit: int = 50) -> list[SearchHit]:
-        """Every skill, newest first -- for "what is in the catalog?"."""
+        """Every skill, newest first. Needs no query, so no ranking is applied."""
         versions = latest_versions(session)
         hits = [
             SearchHit(

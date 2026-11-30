@@ -134,7 +134,7 @@ skills-catalog migrate                    apply migrations and exit
 pytest
 ```
 
-62 tests. Each `test_frNN_*.py` module maps to one functional requirement, and
+69 tests. Each `test_frNN_*.py` module maps to one functional requirement, and
 each test is named after the acceptance criterion it covers.
 `test_mcp_end_to_end.py` launches the real server as a subprocess and speaks MCP
 to it, so the assistant-mediated path is tested rather than assumed.
