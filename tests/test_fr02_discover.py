@@ -1,0 +1,122 @@
+"""FR-02: Discover skills through an AI assistant.
+
+Acceptance criteria:
+  AC1 In natural language, a developer can find published skills matching a
+      described need.
+  AC2 Each result identifies the skill (at least name and description).
+  AC3 When nothing matches, the assistant clearly says so.
+
+The assistant-facing half of AC1/AC3 is covered in test_mcp_end_to_end.py; here
+the ranking and the empty case are tested directly.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from skills_catalog.service import Catalog
+
+
+def _publish_a_few(catalog: Catalog) -> None:
+    catalog.publish(
+        manifest=(
+            "---\nname: release-note-draft\n"
+            "description: Draft release notes from merged pull requests.\n---\n\n"
+            "Group PRs by change type.\n"
+        )
+    )
+    catalog.publish(
+        manifest=(
+            "---\nname: sql-review\n"
+            "description: Review SQL migrations for locking and index problems.\n---\n\n"
+            "Check for table rewrites.\n"
+        )
+    )
+    catalog.publish(
+        manifest=(
+            "---\nname: incident-timeline\n"
+            "description: Build an incident timeline from chat logs and alerts.\n---\n\n"
+            "Order events by timestamp.\n"
+        )
+    )
+
+
+def test_ac1_natural_language_query_finds_the_right_skill(catalog: Catalog) -> None:
+    """The PRD's own worked example: 'is there a skill for writing release notes?'"""
+    _publish_a_few(catalog)
+
+    hits = catalog.search("is there a skill for writing release notes?")
+
+    assert hits, "expected a match for the PRD's example query"
+    assert hits[0].name == "release-note-draft"
+
+
+def test_ac1_matches_on_the_body_too_not_just_the_description(catalog: Catalog) -> None:
+    _publish_a_few(catalog)
+
+    hits = catalog.search("table rewrites")
+
+    assert [h.name for h in hits] == ["sql-review"]
+
+
+def test_ac2_each_result_identifies_the_skill(catalog: Catalog) -> None:
+    _publish_a_few(catalog)
+
+    hit = catalog.search("incident timeline")[0]
+
+    assert hit.name == "incident-timeline"
+    assert hit.description == "Build an incident timeline from chat logs and alerts."
+    assert hit.latest_version == 1
+
+
+def test_ac3_nothing_matches_returns_empty_not_everything(catalog: Catalog) -> None:
+    _publish_a_few(catalog)
+
+    assert catalog.search("kubernetes helm chart values") == []
+
+
+def test_ac3_empty_catalog_returns_no_hits(catalog: Catalog) -> None:
+    assert catalog.search("anything at all") == []
+
+
+def test_a_query_of_only_stopwords_does_not_match_everything(catalog: Catalog) -> None:
+    """Guards the stopword filter against the degenerate case of removing every term."""
+    _publish_a_few(catalog)
+
+    assert catalog.search("the a of is") == []
+
+
+def test_search_ranks_name_matches_above_incidental_body_matches(catalog: Catalog) -> None:
+    catalog.publish(
+        manifest=(
+            "---\nname: changelog\ndescription: Maintain the changelog file.\n---\n\n"
+            "Keep entries terse.\n"
+        )
+    )
+    catalog.publish(
+        manifest=(
+            "---\nname: pr-triage\ndescription: Triage incoming pull requests.\n---\n\n"
+            "Mention the changelog if the PR needs one.\n"
+        )
+    )
+
+    hits = catalog.search("changelog")
+
+    assert [h.name for h in hits] == ["changelog", "pr-triage"]
+    assert hits[0].score > hits[1].score
+
+
+def test_search_only_looks_at_the_latest_version(catalog: Catalog, tmp_path: Path) -> None:
+    """A term removed in a later version should stop matching."""
+    catalog.publish(
+        manifest=(
+            "---\nname: drifty\ndescription: First description mentioning sasquatch.\n---\n\nbody\n"
+        )
+    )
+    assert catalog.search("sasquatch")
+
+    catalog.publish(
+        manifest="---\nname: drifty\ndescription: Rewritten with no cryptids.\n---\n\nbody\n"
+    )
+
+    assert catalog.search("sasquatch") == []
