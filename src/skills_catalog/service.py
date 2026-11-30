@@ -1,0 +1,378 @@
+"""The use cases, and the only class the adapters talk to.
+
+This layer knows nothing about MCP. PRD section 9 assumes an AI assistant is the
+primary access path but notes that "if that isn't available, the access model
+changes" -- so the assistant is an adapter over this, not the thing itself. The
+CLI and the MCP server are both thin shims over the methods below, which is the
+evidence that the design holds.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from types import TracebackType
+
+from sqlalchemy import Engine
+
+from . import repository as repo
+from .db import create_db_engine, create_session_factory, ensure_schema, session_scope
+from .digest import digest_files
+from .errors import IntegrityError, SkillNotFound, ValidationError, VersionNotFound
+from .manifest import (
+    MANIFEST_PATH,
+    Manifest,
+    parse_manifest,
+    read_skill_directory,
+    validate_relative_path,
+)
+from .results import (
+    ChangeSummary,
+    InstallResult,
+    PublishResult,
+    SearchHit,
+    SkillPayload,
+    VersionInfo,
+)
+from .search import LikeSearchIndex, SearchIndex
+
+
+class Catalog:
+    """The shared store developers publish to and retrieve from."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        search_index: SearchIndex | None = None,
+        migrate: bool = True,
+    ) -> None:
+        self._engine = engine
+        if migrate:
+            ensure_schema(engine)
+        self._sessions = create_session_factory(engine)
+        self._search_index = search_index or LikeSearchIndex()
+
+    @classmethod
+    def open(
+        cls,
+        url: str | None = None,
+        *,
+        search_index: SearchIndex | None = None,
+        migrate: bool = True,
+    ) -> "Catalog":
+        """Open a catalog at a database URL (default: ``SKILLS_CATALOG_DB_URL``)."""
+        return cls(create_db_engine(url), search_index=search_index, migrate=migrate)
+
+    @property
+    def engine(self) -> Engine:
+        return self._engine
+
+    def close(self) -> None:
+        self._engine.dispose()
+
+    def __enter__(self) -> "Catalog":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # ---------------------------------------------------------------- publish
+
+    def publish(
+        self,
+        source_dir: str | Path | None = None,
+        *,
+        manifest: str | None = None,
+        files: Mapping[str, bytes] | None = None,
+    ) -> PublishResult:
+        """PRD FR-01 and FR-04: add a skill, or a new version of one.
+
+        Two input shapes, because the catalog should be usable whether or not
+        the caller shares a filesystem with the skill:
+
+        * ``source_dir`` -- a directory containing ``SKILL.md``;
+        * ``manifest`` plus optional ``files`` -- the manifest text inline, with
+          supporting files as a ``{path: bytes}`` mapping.
+
+        Validation happens before anything is written, and the write is a single
+        transaction, so a rejected publish leaves the catalog exactly as it was
+        (PRD UC-01 and UC-04 exceptions).
+        """
+        payload_files = self._collect(source_dir, manifest, files)
+        parsed = parse_manifest(payload_files[MANIFEST_PATH].decode("utf-8"))
+        shas, digest = digest_files(payload_files)
+
+        with session_scope(self._sessions) as session:
+            latest = repo.latest_version(session, parsed.name)
+
+            # Re-publishing byte-identical content is a no-op rather than a new
+            # version: retries and idempotent automation should not inflate the
+            # history a developer has to read. Note this compares against the
+            # *latest* version only -- deliberately reverting to an older
+            # version's content is a real publishing event and does get a new
+            # version number.
+            if latest is not None and latest.content_digest == digest:
+                return PublishResult(
+                    name=parsed.name,
+                    version=latest.version,
+                    content_digest=digest,
+                    created=False,
+                    file_count=len(payload_files),
+                    previous_version=latest.version,
+                )
+
+            repo.get_or_create_skill(session, parsed.name)
+            next_version = 1 if latest is None else latest.version + 1
+
+            for path, data in payload_files.items():
+                repo.store_blob(session, data, shas[path])
+
+            repo.add_version(
+                session,
+                name=parsed.name,
+                version=next_version,
+                description=parsed.description,
+                body=parsed.body,
+                content_digest=digest,
+                files=shas,
+            )
+
+            return PublishResult(
+                name=parsed.name,
+                version=next_version,
+                content_digest=digest,
+                created=True,
+                file_count=len(payload_files),
+                previous_version=latest.version if latest is not None else None,
+            )
+
+    def _collect(
+        self,
+        source_dir: str | Path | None,
+        manifest: str | None,
+        files: Mapping[str, bytes] | None,
+    ) -> dict[str, bytes]:
+        if source_dir is not None and manifest is not None:
+            raise ValidationError(
+                "Pass either a source directory or an inline manifest, not both.",
+                field="source_dir",
+            )
+
+        if source_dir is not None:
+            collected = read_skill_directory(Path(source_dir))
+            if files:
+                raise ValidationError(
+                    "Supporting files come from the source directory; do not pass them "
+                    "separately as well.",
+                    field="files",
+                )
+            return collected
+
+        if manifest is None:
+            raise ValidationError(
+                "Nothing to publish: provide a source directory or the manifest text.",
+                field="source_dir",
+            )
+
+        collected = {MANIFEST_PATH: manifest.encode("utf-8")}
+        for raw_path, data in (files or {}).items():
+            path = validate_relative_path(raw_path)
+            if path == MANIFEST_PATH:
+                raise ValidationError(
+                    f"{MANIFEST_PATH} is supplied as the manifest; do not also pass it as a "
+                    "supporting file.",
+                    field="files",
+                )
+            if not isinstance(data, bytes):
+                raise ValidationError(
+                    f"Supporting file {path!r} must be bytes, got {type(data).__name__}.",
+                    field="files",
+                )
+            collected[path] = data
+        return collected
+
+    # ----------------------------------------------------------------- search
+
+    def search(self, query: str, limit: int = 10) -> list[SearchHit]:
+        """PRD FR-02: find published skills matching a described need."""
+        with session_scope(self._sessions) as session:
+            return self._search_index.search(session, query, limit)
+
+    def list_skills(self, limit: int = 50) -> list[SearchHit]:
+        """Everything in the catalog, newest first."""
+        with session_scope(self._sessions) as session:
+            index = self._search_index
+            if hasattr(index, "list_all"):
+                return index.list_all(session, limit)
+            return [
+                SearchHit(
+                    name=v.skill_name,
+                    description=v.description,
+                    latest_version=v.version,
+                    published_at=repo.as_utc(v.published_at),
+                    score=0.0,
+                )
+                for v in repo.latest_versions(session)[:limit]
+            ]
+
+    def count(self) -> int:
+        with session_scope(self._sessions) as session:
+            return repo.count_skills(session)
+
+    # -------------------------------------------------------------- retrieval
+
+    def get(self, name: str, version: int | None = None) -> SkillPayload:
+        """PRD FR-03: retrieve a skill, latest version unless one is named.
+
+        The digest recorded at publish time is re-checked against the bytes
+        being returned, so storage drift fails loudly instead of handing back a
+        skill that is quietly not the one that was published.
+        """
+        with session_scope(self._sessions) as session:
+            latest_number = repo.latest_version_number(session, name)
+            if latest_number is None:
+                raise SkillNotFound(name)
+
+            if version is None:
+                record = repo.latest_version(session, name, with_files=True)
+            else:
+                record = repo.get_version(session, name, version, with_files=True)
+                if record is None:
+                    available = [v.version for v in repo.list_versions(session, name)]
+                    raise VersionNotFound(name, version, available)
+
+            assert record is not None  # latest_number proved the skill exists
+            payload_files = repo.file_bytes(record)
+            _, recomputed = digest_files(payload_files)
+            if recomputed != record.content_digest:
+                raise IntegrityError(
+                    f"Stored content for {name!r} version {record.version} does not match the "
+                    f"digest recorded when it was published "
+                    f"(expected {record.content_digest}, found {recomputed}). "
+                    "Refusing to return a skill that may have been altered."
+                )
+
+            try:
+                manifest_text = payload_files[MANIFEST_PATH].decode("utf-8")
+            except (KeyError, UnicodeDecodeError) as exc:
+                raise IntegrityError(
+                    f"Stored {MANIFEST_PATH} for {name!r} version {record.version} is missing or "
+                    f"not valid UTF-8: {exc}"
+                ) from exc
+
+            return SkillPayload(
+                name=record.skill_name,
+                version=record.version,
+                description=record.description,
+                body=record.body,
+                manifest_text=manifest_text,
+                files=payload_files,
+                content_digest=record.content_digest,
+                published_at=repo.as_utc(record.published_at),
+                latest_version=latest_number,
+            )
+
+    def manifest(self, name: str, version: int | None = None) -> Manifest:
+        """The parsed manifest, for callers that only need the metadata."""
+        return parse_manifest(self.get(name, version).manifest_text)
+
+    # ---------------------------------------------------------------- history
+
+    def history(self, name: str) -> list[VersionInfo]:
+        """PRD FR-04 AC2: a skill's version history, with what changed."""
+        with session_scope(self._sessions) as session:
+            versions = repo.list_versions(session, name, with_files=True)
+            if not versions:
+                raise SkillNotFound(name)
+
+            entries: list[VersionInfo] = []
+            previous: dict[str, str] | None = None
+            for record in versions:
+                current = repo.file_shas(record)
+                entries.append(
+                    VersionInfo(
+                        version=record.version,
+                        published_at=repo.as_utc(record.published_at),
+                        content_digest=record.content_digest,
+                        description=record.description,
+                        file_count=len(current),
+                        changes=None if previous is None else _diff(previous, current),
+                    )
+                )
+                previous = current
+            return entries
+
+    # ---------------------------------------------------------------- install
+
+    def install(
+        self,
+        name: str,
+        destination: str | Path,
+        version: int | None = None,
+        *,
+        overwrite: bool = False,
+        into_subdirectory: bool = True,
+    ) -> InstallResult:
+        """Write a retrieved skill to disk, then verify what landed there.
+
+        This is what makes FR-03's "ready to use" literal: the developer ends up
+        with a skill directory, not a transcript of one. The digest is
+        recomputed from the files as written, so a truncated or mangled write is
+        caught here rather than discovered later.
+        """
+        payload = self.get(name, version)
+
+        root = Path(destination).expanduser()
+        target = (root / payload.name) if into_subdirectory else root
+        target = target.resolve()
+
+        if target.exists() and any(target.iterdir()) and not overwrite:
+            raise ValidationError(
+                f"{target} already exists and is not empty. Pass overwrite=True to replace "
+                "its contents.",
+                field="destination",
+            )
+
+        target.mkdir(parents=True, exist_ok=True)
+        written: list[str] = []
+        for path, data in sorted(payload.files.items()):
+            file_path = (target / path).resolve()
+            # Defence in depth: paths are validated at publish time, but a write
+            # that escapes the destination is severe enough to check twice.
+            if not file_path.is_relative_to(target):
+                raise IntegrityError(
+                    f"Stored path {path!r} would write outside {target}. Refusing."
+                )
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(data)
+            written.append(path)
+
+        on_disk = {path: (target / path).read_bytes() for path in written}
+        _, recomputed = digest_files(on_disk)
+        if recomputed != payload.content_digest:
+            raise IntegrityError(
+                f"Wrote {name!r} version {payload.version} to {target} but the files on disk "
+                f"hash to {recomputed}, not the published {payload.content_digest}."
+            )
+
+        return InstallResult(
+            name=payload.name,
+            version=payload.version,
+            destination=str(target),
+            files=written,
+            content_digest=payload.content_digest,
+        )
+
+
+def _diff(previous: Mapping[str, str], current: Mapping[str, str]) -> ChangeSummary:
+    return ChangeSummary(
+        added=sorted(set(current) - set(previous)),
+        changed=sorted(p for p in set(current) & set(previous) if current[p] != previous[p]),
+        removed=sorted(set(previous) - set(current)),
+    )
