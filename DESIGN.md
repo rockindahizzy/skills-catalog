@@ -92,15 +92,34 @@ only route that guarantees an unchanged copy.
 
 ## Answering Q1: what I would build next
 
-The next thing I would build is a way to tell whether a skill is actually
-succeeding for the people who retrieve it, since today the catalog can hand over
-an exact copy and has no record of whether it was ever used. The hard part, in
-my opinion, is collecting that signal without it becoming annoying, and I think
-the answer is to avoid asking the developer anything. Every search, retrieve and
+The next thing I would build is a deployed server, so that the catalog is truly
+multi-user. Today each assistant starts its own server process on the
+developer's machine and the only shared part is the database, which means a team
+has to stand up Postgres and hand every developer a connection string, and I
+haven't run that setup. I think the catalog should be one hosted service that
+every assistant connects to by URL, so that joining it is a single line of
+configuration.
+
+Most of that work is in three places. The server needs an HTTP transport next to
+stdio, and with it authentication, which the PRD defers but which I don't
+believe a service reachable over a network can go without. The second is that
+`install_skill` writes to the disk of whichever machine the server runs on, so a
+hosted server would have to return the files and leave the writing to the
+assistant, with another route for the large and binary files that `get_skill`
+doesn't inline. The third is running on Postgres, which the code is written for
+and which is still unproven.
+
+After that I would build a way to tell whether a skill is actually succeeding
+for the people who retrieve it, since today the catalog can hand over an exact
+copy and has no record of whether it was ever used. The hard part, in my
+opinion, is collecting that signal without it becoming annoying, and I think the
+answer is to avoid asking the developer anything. Every search, retrieve and
 install already passes through the catalog as a tool call, so logging them costs
-nothing, and two signals are useful straight away: a search with no results
-shows a skill somebody wanted and couldn't find, and a search with results and
-no retrieve afterwards suggests the descriptions aren't doing their job.
+nothing, and a hosted server makes that easier still, as every call arrives in
+one place and authentication gives each one an identity. Two signals are useful
+straight away: a search with no results shows a skill somebody wanted and
+couldn't find, and a search with results and no retrieve afterwards suggests the
+descriptions aren't doing their job.
 
 What the catalog can't see is whether anyone keeps using a skill, as `install`
 writes a copy to disk and the catalog never hears from that developer again. The
@@ -110,8 +129,8 @@ learns who still has which version as a side effect, and the same call closes a
 gap in the current build, which is that an installed copy starts drifting again
 as soon as a new version is published.
 
-After that I'd add a way to withdraw a bad version and a record of who published
-each one.
+Two smaller items follow from those: a way to withdraw a bad version, and a
+record of who published each one, which authentication would mostly provide.
 
 ## Known gaps
 
@@ -121,9 +140,7 @@ virtual environment on Python 3.11, 3.12 and 3.14.
 - Nothing has been run against Postgres, so sharing a catalog across machines is
   undemonstrated.
 - The server speaks stdio and has to run on the developer's own machine, as
-  `install_skill` writes to the disk of whichever machine the server runs on. I
-  believe hosting it remotely would mean an HTTP transport with authentication
-  and leaving the install to the assistant.
+  `install_skill` writes to the disk of whichever machine the server runs on.
 - The assistant check was six questions with one run each.
 - There's no delete, no record of who published a skill, and search doesn't
   correct typos.
