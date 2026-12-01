@@ -39,10 +39,11 @@ parser doesn't understand survives a round trip.
 ## Versions are never overwritten
 
 Publishing an existing name always adds a version, except when the content is
-identical to the latest, so a retried command doesn't pad the history. The
-history lists which files changed between versions, which I think is a thin
-answer to the PRD's "the change is visible" for a skill that is a single file,
-as there is no content diff yet.
+identical to the latest, so a retried command doesn't pad the history. The PRD
+asks for the change to be visible, and the history alone only lists which files
+changed, which for a skill that is a single file says very little. A diff
+between any two versions shows what changed inside the files, and it defaults to
+the latest version against the one before it.
 
 ## Search matches words and leaves meaning to the assistant
 
@@ -74,19 +75,20 @@ once the way Developer 2 would, without naming any tools.
 
 | Developer 2 asked | What the assistant called | Outcome | Full exchange | Catalog call |
 | --- | --- | --- | --- | --- |
-| "is there a skill for writing release notes?" | `search_skills` | Found `release-note-draft` | 2.9 s | 26 ms |
-| "get me the release-note-draft skill" | `get_skill` | Returned v2 with both files | 7.1 s | 28 ms |
-| "do we have anything for writing up an outage?" | `search_skills`, adding "incident" and "postmortem" itself | Found `incident-postmortem` | 2.4 s | 26 ms |
-| "is there a skill for translating docs into French?" | `search_skills` | Answered no, listed the three skills as non-matches | 3.5 s | 26 ms |
-| "what changed in the release-note-draft skill recently? and show me the original version" | `list_skill_versions`, then `get_skill` twice | Showed the one added line and the v1 text | 10.1 s | 25 to 256 ms |
-| "install the release-note-draft skill into `<dir>`" | `install_skill` | `diff -r` against the published directory was clean | 5.0 s | 39 ms |
+| "is there a skill for writing release notes?" | `search_skills` | Found `release-note-draft` | 2.6 s | 26 ms |
+| "get me the release-note-draft skill" | `get_skill` | Returned v2, summarised in its own words | 7.8 s | 25 ms |
+| "do we have anything for writing up an outage?" | `search_skills`, adding "incident" and "postmortem" itself | Found `incident-postmortem` | 2.4 s | 27 ms |
+| "is there a skill for translating docs into French?" | `search_skills` | Answered no, listed the three skills as non-matches | 3.5 s | 31 ms |
+| "what changed in the release-note-draft skill recently? and show me the original version" | `list_skill_versions`, `diff_skill_versions`, then `get_skill` for v1 | Showed the one added line and the v1 text | 6.8 s | 18 to 37 ms |
+| "install the release-note-draft skill into `<dir>`" | `install_skill` | `diff -r` against the published directory was clean | 3.3 s | 28 ms |
 
 The full exchange runs from the question to the finished answer, and the catalog
 call is the MCP round trip by itself, so nearly all of the wait is the model.
 One run per question on one model is enough, I believe, to show the path works,
-and too little to say how often an assistant picks the right tool. In an earlier
-run "get me the skill" came back as a summary in the assistant's own words, so
-`install_skill` is the only route that guarantees an unchanged copy.
+and too little to say how often an assistant picks the right tool. "Get me the
+skill" came back as a summary in the assistant's own words, where an earlier run
+of the same question returned the text as written, so `install_skill` is the
+only route that guarantees an unchanged copy.
 
 ## Answering Q1: what I would build next
 
@@ -108,12 +110,12 @@ learns who still has which version as a side effect, and the same call closes a
 gap in the current build, which is that an installed copy starts drifting again
 as soon as a new version is published.
 
-After that I'd add a content diff in the history, a way to withdraw a bad
-version, and a record of who published each one.
+After that I'd add a way to withdraw a bad version and a record of who published
+each one.
 
 ## Known gaps
 
-The install, the 87 tests and the README quick start have been run in a fresh
+The install, the 91 tests and the README quick start have been run in a fresh
 virtual environment on Python 3.11, 3.12 and 3.14.
 
 - Nothing has been run against Postgres, so sharing a catalog across machines is

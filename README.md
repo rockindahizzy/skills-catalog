@@ -46,6 +46,9 @@ skills-catalog publish examples/release-note-draft
 # Both versions are kept
 skills-catalog history release-note-draft
 skills-catalog get release-note-draft --version 1
+
+# See what changed between them
+skills-catalog diff release-note-draft
 ```
 
 Undo the example edit with `git checkout examples/release-note-draft/SKILL.md`.
@@ -85,7 +88,7 @@ Then ask in plain language:
 | "Is there a skill for writing release notes?" | `search_skills` |
 | "Do we have anything for writing up an outage?" | `search_skills`, adding synonyms such as "incident" and "postmortem" |
 | "Install the release-note-draft skill" | `install_skill` |
-| "What changed in release-note-draft recently?" | `list_skill_versions`, then `get_skill` for the versions it compares |
+| "What changed in release-note-draft recently?" | `list_skill_versions` and `diff_skill_versions` |
 | "Publish the skill in ./my-skill" | `publish_skill` |
 
 A search returns text for the assistant to relay:
@@ -110,6 +113,7 @@ what is published, so the assistant can judge the descriptions itself.
 | `list_skills` | Everything in the catalog |
 | `get_skill` | Read a skill; latest version unless one is named |
 | `list_skill_versions` | Version history and which files changed |
+| `diff_skill_versions` | What changed inside the files between two versions |
 | `install_skill` | Write a skill to disk and verify it against the published digest |
 | `publish_skill` | Publish a skill or a new version |
 
@@ -153,6 +157,8 @@ Group merged PRs by change type and fill in `templates/release-note.md`.
   adds a version and never overwrites one.
 - Publishing content identical to the latest version creates nothing.
 - `get` and `install` return the latest version unless `--version N` is given.
+- `diff` shows what changed between two versions as a unified diff, by default
+  the latest against the one before it.
 - `install --overwrite` replaces an installed copy, removing files the new
   version no longer has.
 
@@ -164,6 +170,8 @@ skills-catalog search <words...>          find skills matching a need
 skills-catalog list                       list everything
 skills-catalog get <name> [--version N]   print a skill
 skills-catalog history <name>             version history with which files changed
+skills-catalog diff <name> [--from N] [--to M]
+                                          what changed between two versions
 skills-catalog install <name> <dir>       write a skill to disk
 skills-catalog serve                      run the MCP server on stdio
 skills-catalog migrate                    apply migrations and exit
