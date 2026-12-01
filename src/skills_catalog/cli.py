@@ -49,6 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
     history = sub.add_parser("history", help="Show a skill's version history.")
     history.add_argument("name")
 
+    diff = sub.add_parser("diff", help="Show what changed between two versions.")
+    diff.add_argument("name")
+    diff.add_argument(
+        "--from", dest="from_version", type=int, default=None,
+        help="The earlier version (default: the one before --to).",
+    )
+    diff.add_argument(
+        "--to", dest="to_version", type=int, default=None,
+        help="The later version (default: the latest).",
+    )
+
     install = sub.add_parser("install", help="Write a skill to disk, ready to use.")
     install.add_argument("name")
     install.add_argument("destination", help="Directory to install into.")
@@ -154,6 +165,12 @@ def _dispatch(args: argparse.Namespace, catalog: Catalog) -> int:
                 f"{entry.file_count} file(s)  {entry.content_digest[:12]}"
             )
             print(f"    {change}")
+        return 0
+
+    if args.command == "diff":
+        result = catalog.diff(args.name, args.from_version, args.to_version)
+        print(f"# {result.name} v{result.from_version} -> v{result.to_version}")
+        print(result.text or "No content differences.")
         return 0
 
     if args.command == "install":

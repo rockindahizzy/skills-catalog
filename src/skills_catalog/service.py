@@ -8,6 +8,7 @@ below.
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Mapping
 from pathlib import Path
 from types import TracebackType
@@ -38,6 +39,7 @@ from .results import (
     PublishResult,
     SearchHit,
     SkillPayload,
+    VersionDiff,
     VersionInfo,
 )
 from .search import LikeSearchIndex, SearchIndex
@@ -338,6 +340,63 @@ class Catalog:
                 )
                 previous = current
             return entries
+
+    def diff(
+        self, name: str, from_version: int | None = None, to_version: int | None = None
+    ) -> VersionDiff:
+        """What changed in a skill's content between two versions.
+
+        The history says which files changed. This says what changed inside
+        them, which is what PRD Goal 2 means by the change being visible. With
+        no versions named it compares the latest with the one before it.
+        """
+        newer = self.get(name, to_version)
+        if from_version is None:
+            if newer.version == 1:
+                raise ValidationError(
+                    f"Version 1 is the first version of {name!r}, so there is nothing "
+                    "earlier to compare it with.",
+                    field="from_version",
+                )
+            from_version = newer.version - 1
+        if from_version == newer.version:
+            raise ValidationError(
+                f"Both sides of the comparison are version {from_version}.",
+                field="from_version",
+            )
+        older = self.get(name, from_version)
+
+        sections: list[str] = []
+        for path in sorted(set(older.files) | set(newer.files)):
+            before, after = older.files.get(path), newer.files.get(path)
+            if before == after:
+                continue
+            old_label = f"{path} (v{older.version})" if before is not None else "/dev/null"
+            new_label = f"{path} (v{newer.version})" if after is not None else "/dev/null"
+            try:
+                old_lines = (before or b"").decode("utf-8").splitlines()
+                new_lines = (after or b"").decode("utf-8").splitlines()
+            except UnicodeDecodeError:
+                state = "added" if before is None else "removed" if after is None else "changed"
+                sections.append(f"Binary file {path} {state}.")
+                continue
+            lines = list(
+                difflib.unified_diff(old_lines, new_lines, old_label, new_label, lineterm="")
+            )
+            if lines:
+                sections.append("\n".join(lines))
+            elif before is None or after is None:
+                state = "added" if before is None else "removed"
+                sections.append(f"Empty file {path} {state}.")
+            else:
+                sections.append(f"{path} differs only in line endings or a trailing newline.")
+
+        return VersionDiff(
+            name=newer.name,
+            from_version=older.version,
+            to_version=newer.version,
+            text="\n".join(sections),
+        )
 
     # ---------------------------------------------------------------- install
 

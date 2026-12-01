@@ -38,7 +38,8 @@ publish or update one.
 Prefer `search_skills` to guessing a name. Use `install_skill` when the user
 wants the skill on disk ready to use; use `get_skill` when they only want to read
 it. Retrieval returns the latest version unless an earlier one is named, and
-`list_skill_versions` shows the history.
+`list_skill_versions` shows the history. Use `diff_skill_versions` when the user
+asks what changed in a skill.
 """
 
 #: Text files are inlined in `get_skill` results up to this size. Beyond it the
@@ -194,7 +195,42 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
         lines.append(
             f"get_skill returns v{entries[-1].version} by default; pass version=N for an earlier one."
         )
+        if len(entries) > 1:
+            lines.append("Use diff_skill_versions to see what changed inside the files.")
         return "\n".join(lines)
+
+    @server.tool(
+        description=(
+            "Show what changed in a skill's content between two versions, as a unified "
+            "diff. With no versions given it compares the latest with the one before it."
+        ),
+        annotations=read_only,
+    )
+    def diff_skill_versions(
+        name: Annotated[str, Field(description="The skill's name.")],
+        from_version: Annotated[
+            int | None,
+            Field(description="The earlier version; omit for the one before to_version."),
+        ] = None,
+        to_version: Annotated[
+            int | None, Field(description="The later version; omit for the latest.")
+        ] = None,
+    ) -> str:
+        try:
+            result = cat.diff(name, from_version, to_version)
+        except CatalogError as exc:
+            return str(exc)
+        header = f"Changes in {result.name} from v{result.from_version} to v{result.to_version}:"
+        if not result.text:
+            return f"{header} none, the two versions have identical content."
+        text = result.text
+        if len(text) > INLINE_LIMIT:
+            text = (
+                text[:INLINE_LIMIT]
+                + f"\n... diff truncated at {INLINE_LIMIT} characters; use get_skill on each "
+                "version for the rest."
+            )
+        return f"{header}\n\n{text}"
 
     @server.tool(
         description=(

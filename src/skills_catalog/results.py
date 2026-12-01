@@ -84,6 +84,21 @@ class VersionInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class VersionDiff:
+    """The content changes between two versions of a skill.
+
+    ``text`` is a unified diff over every text file that differs, with a
+    one-line note for each binary file. It is empty when the two versions hold
+    the same content.
+    """
+
+    name: str
+    from_version: int
+    to_version: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class PublishResult:
     """Outcome of PRD FR-01 / FR-04.
 

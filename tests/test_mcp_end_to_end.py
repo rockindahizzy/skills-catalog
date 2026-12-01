@@ -29,6 +29,7 @@ EXPECTED_TOOLS = {
     "list_skills",
     "get_skill",
     "list_skill_versions",
+    "diff_skill_versions",
     "install_skill",
     "publish_skill",
 }
@@ -182,6 +183,10 @@ def test_uc04_assistant_publishes_a_new_version_and_sees_the_history(
     history = published.call("list_skill_versions", {"name": "release-note-draft"})
     assert "v1" in history and "v2" in history
     assert "changed SKILL.md" in history
+
+    diff = published.call("diff_skill_versions", {"name": "release-note-draft"})
+    assert "from v1 to v2" in diff
+    assert "+Also link the full changelog." in diff
 
     latest = published.call("get_skill", {"name": "release-note-draft"})
     assert "Version: 2" in latest
