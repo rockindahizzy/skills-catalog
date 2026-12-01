@@ -1,199 +1,126 @@
 # Design notes
 
-The PRD says it cares more about thinking than about how much got shipped, so
-this is the reasoning, including the parts I decided against and the places the
-result is weaker than I would like.
+These notes cover the decisions behind the build, what I'd build next and what
+is still unverified. I built it with an AI coding assistant, from a plan I
+reviewed before any code was written.
 
-## What the problem actually is
+Publishing, discovery through an assistant, retrieval and versioning all work on
+a single machine. Sharing one catalog between two machines needs a database both
+can reach, and I've only run SQLite, so that part is untested.
 
-The pain in the PRD is not "there is no registry". It is that **a skill's only
-copy is on its author's machine, so every share is a hand-made copy that starts
-drifting immediately.** Both halves matter: a central store fixes the first, and
-only immutable versioning fixes the second. A design that nails publish and
-retrieve but lets the latest version be overwritten in place would recreate the
-original problem with extra steps.
+## The assistant reaches the catalog over MCP
 
-That reading drove four decisions.
-
-## 1. The assistant is an access path, not the system
-
-PRD decision D1 makes an AI assistant the access path, and section 9 adds the
-caveat that "if that isn't available, the access model changes". So MCP must be
-an adapter, not an architecture.
+MCP is what assistants already speak, and the server is a thin adapter over a
+service layer that knows nothing about MCP, so the access path can change
+without touching the catalog. The CLI is a second adapter over the same service,
+mainly so a reviewer can try it without setting up an assistant.
 
 ```
-cli.py   mcp_server.py        <- adapters: signatures, formatting, error text
+cli.py   mcp_server.py        <- adapters
             \   /
-          service.py          <- the five use cases, the transaction boundary
+          service.py          <- use cases, transaction boundary
          /     |     \
 repository.py search.py manifest.py
-            |
-   models.py + migrations     <- schema, owned by Alembic
 ```
 
-`service.py` is the whole product. `mcp_server.py` holds no logic — it is tool
-signatures, error translation and text formatting, which is why the CLI could be
-written in an hour without touching anything beneath it. The CLI is not a
-convenience; it is the evidence that the layering holds, and a test asserts the
-domain modules never import `mcp`.
+A skill is a `SKILL.md` plus supporting files, which is the Agent Skill
+convention assistants already use, so an installed skill works without
+conversion.
 
-**Rejected:** putting the catalog behind HTTP and having the assistant call it
-over REST. It adds a service to run and secure for a system whose authentication
-is explicitly out of scope, and MCP is what the assistants already speak.
+## "Complete and unchanged" is checked
 
-## 2. Storage is swappable by construction
+Every file is stored under its SHA-256 and every version carries a digest over
+its files. Retrieval recomputes the digest and refuses to return content that
+doesn't match, and `install` hashes the directory it wrote and compares again.
+The original bytes of `SKILL.md` are stored as written, so frontmatter the
+parser doesn't understand survives a round trip.
 
-This started as the user's requirement — use SQLAlchemy "so we can change db
-system if needed later" — and it turned out to shape more than the persistence
-module.
+## Versions are never overwritten
 
-- `models.py` is the single definition of the schema; Alembic owns evolution.
-  `create_all` is used nowhere, including in tests, because two ways to create a
-  schema is how the two drift apart. Tests run the same `upgrade head` a
-  reviewer's first run does, the migration's `downgrade` is tested, and an
-  autogenerate diff must come back empty — so adding a column and forgetting the
-  migration fails CI rather than surfacing in production.
-- Only portable types and constructs: no raw SQL anywhere above `db.py`, no
-  dialect-specific DDL. A test greps for the tempting ones.
-- `db.py` is the one module permitted to know which backend it is talking to.
-  It has exactly one such branch — `PRAGMA foreign_keys=ON` for SQLite, which
-  otherwise ignores foreign keys *silently*, so the referential integrity
-  declared in the models would be enforced on Postgres and quietly not on the
-  default backend. That asymmetry is precisely the class of bug a portability
-  claim hides, so a test asserts the pragma stays behind its dialect guard.
+Publishing an existing name always adds a version, except when the content is
+identical to the latest, so a retried command doesn't pad the history. The
+history lists which files changed between versions, which I think is a thin
+answer to the PRD's "the change is visible" for a skill that is a single file,
+as there is no content diff yet.
 
-**The consequence I did not expect:** full-text search had to go. SQLite's FTS5
-was the obvious implementation and would have given better ranking today, but
-full-text is where dialects diverge hardest — FTS5, Postgres `tsvector`, MySQL
-`MATCH` — so adopting it would have made search the one thing blocking the swap.
-Instead search sits behind a `SearchIndex` port with a dialect-free
-implementation: SQL narrows candidates with case-insensitive `LIKE`, then
-ranking happens in Python where it is readable and testable. An FTS5 or
-`tsvector` index drops in behind the same interface when relevance starts
-mattering more than portability. I think that is the right call for a catalog
-that will hold tens of skills, and the wrong one at ten thousand.
+## Search matches words and leaves meaning to the assistant
 
-## 3. "Complete and unchanged" is checkable, not asserted
+Word matching can't tell that "outage" means "incident", and the usual answer is
+embeddings, which would add a model dependency to something that has to run from
+a short README. The caller is already a language model, so the tool description
+asks it to send key words with likely synonyms, and when nothing matches in a
+small catalog the reply says so and then lists every skill, labelled as not
+being search results. One known weakness is that a single matching word in a
+description counts as a hit, so "unit tests for the release pipeline" returns
+the release notes skill.
 
-NFR-Consistency promises "no silent loss or alteration" and gives the
-measurement method as "publish then retrieve; compare against the original".
-Rather than leave that to inspection:
+## The database is swappable, because sharing needs it
 
-- every file is stored content-addressed by SHA-256;
-- every version carries a `content_digest` over its sorted `{path: sha}` set;
-- retrieval recomputes the digest and **refuses** to return content that no
-  longer matches what was recorded at publish time;
-- `install` recomputes it a third time from the bytes as written to disk.
+SQLite is the default so that it runs on a reviewer's machine with nothing to
+set up, but a SQLite file is only shared between people who can open the same
+file, so a team catalog needs a database server. Every query goes through
+SQLAlchemy and the schema is managed by Alembic, with the aim of making Postgres
+a URL change. The cost was search quality, as I passed over SQLite's FTS5
+because full-text search is different on every database. This is the largest
+piece of work whose payoff I haven't shown, since nothing has been run against
+Postgres.
 
-So comparing two skills is comparing two strings, and alteration is loud rather
-than silent. A test corrupts a blob behind the catalog's back and asserts
-retrieval fails.
+## Checked with a real assistant
 
-One sub-decision worth calling out: **the manifest's raw bytes are stored as a
-file like any other.** The `description` and `body` columns are a *projection*
-for search, not the source of truth. Re-rendering `SKILL.md` from parsed fields
-would have normalised formatting and silently dropped any frontmatter key this
-version of the parser does not model — so a skill carrying, say,
-`allowed-tools:` would come back subtly different from what was published. A
-test pins that. It is also why the YAML subset I parse can stay deliberately
-small: the parse validates and feeds search, and never has to round-trip.
+I ran the server under a headless Claude Code session (Sonnet 5.5) with only
+this MCP server attached and a catalog of three skills, and asked each question
+once the way Developer 2 would, without naming any tools.
 
-## 4. Versions are immutable, and re-publishing is idempotent
+| Developer 2 asked | What the assistant called | Outcome | Full exchange | Catalog call |
+| --- | --- | --- | --- | --- |
+| "is there a skill for writing release notes?" | `search_skills` | Found `release-note-draft` | 2.9 s | 26 ms |
+| "get me the release-note-draft skill" | `get_skill` | Returned v2 with both files | 7.1 s | 28 ms |
+| "do we have anything for writing up an outage?" | `search_skills`, adding "incident" and "postmortem" itself | Found `incident-postmortem` | 2.4 s | 26 ms |
+| "is there a skill for translating docs into French?" | `search_skills` | Answered no, listed the three skills as non-matches | 3.5 s | 26 ms |
+| "what changed in the release-note-draft skill recently? and show me the original version" | `list_skill_versions`, then `get_skill` twice | Showed the one added line and the v1 text | 10.1 s | 25 to 256 ms |
+| "install the release-note-draft skill into `<dir>`" | `install_skill` | `diff -r` against the published directory was clean | 5.0 s | 39 ms |
 
-Integer version per skill name, starting at 1. Publishing an existing name
-inserts; nothing is ever updated in place.
+The full exchange runs from the question to the finished answer, and the catalog
+call is the MCP round trip by itself, so nearly all of the wait is the model.
+One run per question on one model is enough, I believe, to show the path works,
+and too little to say how often an assistant picks the right tool. In an earlier
+run "get me the skill" came back as a summary in the assistant's own words, so
+`install_skill` is the only route that guarantees an unchanged copy.
 
-Two judgment calls inside that:
+## Answering Q1: what I would build next
 
-- **Re-publishing byte-identical content returns the existing version** instead
-  of creating a no-op one. A retried command or an idempotent CI step should not
-  inflate a history a human has to read. But this compares against the *latest*
-  version only — deliberately reverting to an older version's content is a real
-  publishing event and does get a new number. A test pins both halves.
-- **History reports what changed**, not just that something did: files added,
-  changed and removed between consecutive versions, derived by comparing file
-  digests. PRD Goal 2 asks for the change to be *visible*; retaining rows and
-  calling it history would meet the letter of it and not the point.
-- **Concurrent publishes retry instead of failing.** Version numbers are
-  read-then-incremented, so two publishes of the same skill can compute the same
-  next number. The unique constraint on `(skill_name, version)` is what makes
-  that safe — the database rejects the loser rather than letting the history
-  fork — and the loser then opens a fresh transaction, re-reads, and takes the
-  next free number. Because the retry re-runs the identical-content check, two
-  developers publishing the *same* bytes concurrently end with one version
-  rather than two identical ones. Only sustained contention raises, as
-  `PublishConflict`, and nothing is stored when it does.
+The next thing I would build is a way to tell whether a skill is actually
+succeeding for the people who retrieve it, since today the catalog can hand over
+an exact copy and has no record of whether it was ever used. The hard part, in
+my opinion, is collecting that signal without it becoming annoying, and I think
+the answer is to avoid asking the developer anything. Every search, retrieve and
+install already passes through the catalog as a tool call, so logging them costs
+nothing, and two signals are useful straight away: a search with no results
+shows a skill somebody wanted and couldn't find, and a search with results and
+no retrieve afterwards suggests the descriptions aren't doing their job.
 
-  The residual: an attempt cannot tell a version conflict from any other
-  constraint violation without parsing dialect-specific error text, which is
-  exactly the kind of backend coupling the rest of the design avoids. So any
-  database integrity error is retried. A genuine constraint bug would therefore
-  be attempted five times before surfacing — wasteful, but it still surfaces,
-  and it cannot silently succeed. Choosing a bounded waste over dialect-specific
-  string matching is the trade I made; a test pins that behaviour.
+What the catalog can't see is whether anyone keeps using a skill, as `install`
+writes a copy to disk and the catalog never hears from that developer again. The
+cheapest recurring touchpoint I can see is an update check, where the assistant
+periodically asks whether its installed skills have newer versions. The catalog
+learns who still has which version as a side effect, and the same call closes a
+gap in the current build, which is that an installed copy starts drifting again
+as soon as a new version is published.
 
-## Deliberately not built
+After that I'd add a content diff in the history, a way to withdraw a bad
+version, and a record of who published each one.
 
-Beyond the PRD's own out-of-scope list (authentication, de-duplication):
+## Known gaps
 
-- **No delete or unpublish.** An immutable store with a delete button is not
-  immutable. Yanking is a Phase 2 item below, and it is a different feature
-  from deletion.
-- **No ownership or authorship.** Section 8 assumes a trusted set of
-  developers. I note below why this is the first thing I would add.
-- **Blobs live in the database**, not on a filesystem or object store, so the
-  whole catalog is one movable file and the README stays short. That is right
-  for this exercise and wrong once skills carry large binaries; the content
-  addressing means moving blobs out later does not change the schema's shape.
-- **Search does not stem, correct typos or know synonyms.** It answers the
-  PRD's example query correctly and behaves identically on every backend.
+The install, the 87 tests and the README quick start have been run in a fresh
+virtual environment on Python 3.11, 3.12 and 3.14.
 
-One thing I did add unasked: **path validation at publish time.** Catalog
-contents get written onto another developer's disk by `install`, so a supporting
-file path containing `..` is a real hazard even with authentication deferred.
-Rejecting it on the way in means it never enters the catalog, rather than
-relying on every future reader to re-check; `install` re-checks anyway.
-
-## Answering Q1: what matters most once the core loop works
-
-The PRD leaves this open as a judgment call. Ranked, with reasoning:
-
-1. **Provenance — who published this, and when.** The moment a skill is shared,
-   the consumer's real question is "should I let this instruct my assistant?".
-   Right now the catalog cannot answer who wrote anything. It is also the
-   natural precursor to the authentication deferred in section 8: you cannot
-   build permissions on top of a store with no notion of an author.
-2. **Deprecation / yanking a version.** Retrieval defaults to latest, so one bad
-   latest version silently poisons every consumer, and immutability means you
-   cannot take it back. Versioning without a way to say "not that one" is a
-   trap, and a deprecation flag is a much smaller change than it looks.
-3. **Update propagation.** This is the most interesting gap, because it is the
-   PRD's own problem recursing: `install` writes a *copy*, so the instant
-   Developer 2 installs a skill, drift is back — their copy is pinned to v2
-   forever and nothing tells them v3 exists. The catalog fixed sharing and left
-   staying-in-sync untouched. The fix is a pinned digest in the installed
-   directory plus a `check_updates` tool the assistant can call, which is also
-   what makes the digest work in decision 3 pay off twice.
-4. **Search quality, from usage signal.** Ranked above the de-duplication the
-   PRD defers, because a skill nobody can find is worse than two similar skills
-   both of which surface. "Which skills get retrieved after which queries" is
-   the signal, and it only exists once the loop is in use.
-
-## What I would do next, honestly
-
-- **Actually run it on Postgres.** The portability is structural and
-  test-enforced, but "no dialect-specific code" is an argument, not a passing
-  test on a second backend. Parameterising the suite over two database URLs is
-  maybe an hour, and until that is done the claim is one step short of proven.
-- **Large-file handling.** `get_skill` inlines text files up to 20 KB and tells
-  the assistant to use `install_skill` beyond that, which is a reasonable guard
-  but not a real streaming story.
-- **Richer manifest validation** — description length, frontmatter schema — once
-  there is evidence about what developers actually get wrong.
-
-## Scope and time
-
-Kept to the ~4 hour box. The order was persistence and migrations, then the
-domain core, then the two adapters, then tests, then these notes; search ranking
-and the history change-summary were the places I would have cut first if it had
-run long. The one thing I would not have cut is this file.
+- Nothing has been run against Postgres, so sharing a catalog across machines is
+  undemonstrated.
+- The server speaks stdio and has to run on the developer's own machine, as
+  `install_skill` writes to the disk of whichever machine the server runs on. I
+  believe hosting it remotely would mean an HTTP transport with authentication
+  and leaving the install to the assistant.
+- The assistant check was six questions with one run each.
+- There's no delete, no record of who published a skill, and search doesn't
+  correct typos.
