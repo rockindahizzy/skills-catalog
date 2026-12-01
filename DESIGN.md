@@ -2,7 +2,8 @@
 
 These notes cover the decisions behind the build, what I'd build next and what
 is still unverified. I built it with an AI coding assistant, from a plan I
-reviewed before any code was written.
+reviewed before any code was written. The first plan, which I rejected, and the
+one I approved are in [docs/](docs/).
 
 Publishing, discovery through an assistant, retrieval and versioning all work on
 a single machine. Sharing one catalog between two machines needs a database both
