@@ -1,13 +1,9 @@
 """Command-line access to the catalog.
 
-Two reasons this exists alongside the MCP server:
-
-* Publishing (PRD FR-01) is Developer 1's act, and the PRD never requires it to
-  go through an assistant -- a command in the directory you are already standing
-  in is the lower-effort path, and low effort is the whole premise.
-* It is the proof that the service layer is not entangled with MCP. If the
-  assistant access path disappeared tomorrow (PRD section 9), this would still
-  work unchanged.
+Publishing (PRD FR-01) is Developer 1's act and the PRD does not require it to
+go through an assistant, so it is available as a command. The CLI is also a
+second adapter over the service layer, which keeps working if the assistant
+access path changes (PRD section 9).
 """
 
 from __future__ import annotations
@@ -84,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         with Catalog.open(args.db_url) as catalog:
             return _dispatch(args, catalog)
     except CatalogError as exc:
-        # Domain errors are expected outcomes with useful messages, not crashes.
+        # Domain errors are expected outcomes, so print the message without a
+        # traceback.
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -170,6 +167,8 @@ def _dispatch(args: argparse.Namespace, catalog: Catalog) -> int:
         print(f"Installed {result.name} v{result.version} to {result.destination}")
         for path in result.files:
             print(f"  {path}")
+        for note in result.notes():
+            print(note)
         print(f"Verified against published digest {result.content_digest[:12]}.")
         return 0
 

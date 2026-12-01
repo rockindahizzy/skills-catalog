@@ -2,14 +2,13 @@
 
 PRD section 7 lists "Assistant-mediated access" as a non-functional requirement
 and gives the measurement method as "exercise discover/retrieve via an AI
-assistant". Everything else in the suite calls the service layer directly, which
-would leave the actual claim of the product -- that an assistant can do this --
-untested.
+assistant". The rest of the suite calls the service layer directly, which would
+leave that requirement untested.
 
-So this module launches the real server as a subprocess over stdio and speaks
-MCP to it through the official client, standing in for Developer 2's assistant.
-Nothing is mocked: if the tool schemas, the transport wiring or the entry point
-are broken, these tests fail.
+This module launches the real server as a subprocess over stdio and speaks MCP
+to it through the official client, standing in for Developer 2's assistant.
+Nothing is mocked, so these tests fail if the tool schemas, the transport wiring
+or the entry point are broken.
 """
 
 from __future__ import annotations
@@ -107,8 +106,31 @@ def test_uc02_exception_assistant_is_told_clearly_when_nothing_matches(
     """UC-02 exception: "Nothing matches: the assistant clearly says so."."""
     output = published.call("search_skills", {"query": "provision kubernetes helm charts"})
 
-    assert "No skills" in output
-    assert "release-note-draft" not in output
+    assert output.startswith("No skills")
+    # A small catalog is listed for the assistant to judge by description, but
+    # it must be unmistakably labelled as not being a match.
+    assert "NOT search results" in output
+    assert output.index("NOT search results") < output.index("release-note-draft")
+
+
+def test_no_match_in_a_large_catalog_does_not_dump_it(
+    assistant: AssistantSession, db_url: str
+) -> None:
+    """Past the inline limit the reply points at list_skills instead of listing."""
+    from skills_catalog.mcp_server import INLINE_LISTING_MAX
+    from skills_catalog.service import Catalog
+
+    with Catalog.open(db_url) as catalog:
+        for i in range(INLINE_LISTING_MAX + 1):
+            catalog.publish(
+                manifest=f"---\nname: filler-{i}\ndescription: Filler number {i}.\n---\n\nbody\n"
+            )
+
+    output = assistant.call("search_skills", {"query": "provision kubernetes helm charts"})
+
+    assert output.startswith("No skills")
+    assert "list_skills" in output
+    assert "filler-" not in output
 
 
 def test_uc03_assistant_retrieves_the_skill_complete(

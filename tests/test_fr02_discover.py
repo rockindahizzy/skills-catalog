@@ -122,12 +122,72 @@ def test_search_only_looks_at_the_latest_version(catalog: Catalog, tmp_path: Pat
     assert catalog.search("sasquatch") == []
 
 
+def test_short_terms_match_whole_words_not_fragments(catalog: Catalog) -> None:
+    """'ci' is inside 'incident' and 'pr' is inside 'problems'; neither is a match."""
+    _publish_a_few(catalog)
+
+    assert catalog.search("ci") == []
+    # "Group PRs by change type." is a real mention; "problems" is not.
+    assert [h.name for h in catalog.search("pr")] == ["release-note-draft"]
+
+
+def test_inflected_words_find_the_skill(catalog: Catalog) -> None:
+    _publish_a_few(catalog)
+
+    assert catalog.search("incidents")[0].name == "incident-timeline"
+    assert catalog.search("reviewing a migration")[0].name == "sql-review"
+    assert catalog.search("drafted releases")[0].name == "release-note-draft"
+
+
+def test_a_plural_ending_in_ies_matches_its_singular_both_ways(catalog: Catalog) -> None:
+    """The stem of 'queries' is not a substring of it, which the SQL prefilter must survive."""
+    catalog.publish(
+        manifest="---\nname: slow-log\ndescription: Explain slow queries.\n---\n\nbody\n"
+    )
+    catalog.publish(
+        manifest="---\nname: plan-reader\ndescription: Read a query plan.\n---\n\nbody\n"
+    )
+
+    assert {h.name for h in catalog.search("query")} == {"slow-log", "plan-reader"}
+    assert {h.name for h in catalog.search("queries")} == {"slow-log", "plan-reader"}
+
+
+def test_one_incidental_body_word_is_not_a_match(catalog: Catalog) -> None:
+    """A long query that touches a skill only through one word of its body."""
+    _publish_a_few(catalog)
+
+    # "table" is in sql-review's body; nothing else in the query is anywhere.
+    assert catalog.search("kubernetes helm chart table") == []
+    # The same word still counts when the name or description backs it up.
+    assert catalog.search("kubernetes sql table")[0].name == "sql-review"
+
+
+def test_a_skill_named_after_a_common_verb_can_still_be_found(catalog: Catalog) -> None:
+    """'writing', 'get' and 'how' describe skills, so they must not be stopwords."""
+    _publish_a_few(catalog)
+    catalog.publish(
+        manifest=(
+            "---\nname: writing-style\n"
+            "description: Edit prose to match the team style.\n---\n\nbody\n"
+        )
+    )
+    catalog.publish(
+        manifest="---\nname: get-started\ndescription: Onboard a new developer.\n---\n\nbody\n"
+    )
+
+    assert [h.name for h in catalog.search("writing")] == ["writing-style"]
+    assert catalog.search("how do I get started")[0].name == "get-started"
+    # The PRD's example still lands on the right skill with "writing" searchable.
+    assert catalog.search("is there a skill for writing release notes?")[0].name == (
+        "release-note-draft"
+    )
+
+
 class RecordingIndex:
     """A SearchIndex implementation that is not the default one.
 
-    Exists to prove the port is a port: the service must route both questions
-    through whatever index it was given, with no feature detection and no
-    fallback to its own queries.
+    Used to check that the service routes both questions through whatever index
+    it was given, with no feature detection and no fallback to its own queries.
     """
 
     def __init__(self) -> None:

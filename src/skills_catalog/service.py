@@ -2,9 +2,8 @@
 
 This layer knows nothing about MCP. PRD section 9 assumes an AI assistant is the
 primary access path but notes that "if that isn't available, the access model
-changes" -- so the assistant is an adapter over this, not the thing itself. The
-CLI and the MCP server are both thin shims over the methods below, which is the
-evidence that the design holds.
+changes", so the CLI and the MCP server are both thin adapters over the methods
+below.
 """
 
 from __future__ import annotations
@@ -44,9 +43,8 @@ from .results import (
 from .search import LikeSearchIndex, SearchIndex
 
 #: How many times a publish retries when a concurrent publish takes the version
-#: number it computed. Contention on a single skill name is rare -- publishing is
-#: a deliberate human act -- so a small bound is plenty, and exhausting it means
-#: something is wrong rather than busy.
+#: number it computed. Publishing is a manual act, so contention on a single
+#: skill name should be rare and a small bound is enough.
 PUBLISH_ATTEMPTS = 5
 
 
@@ -106,11 +104,11 @@ class Catalog:
     ) -> PublishResult:
         """PRD FR-01 and FR-04: add a skill, or a new version of one.
 
-        Two input shapes, because the catalog should be usable whether or not
-        the caller shares a filesystem with the skill:
+        There are two input shapes, so the catalog is usable whether or not the
+        caller shares a filesystem with the skill:
 
-        * ``source_dir`` -- a directory containing ``SKILL.md``;
-        * ``manifest`` plus optional ``files`` -- the manifest text inline, with
+        * ``source_dir``: a directory containing ``SKILL.md``;
+        * ``manifest`` plus optional ``files``: the manifest text inline, with
           supporting files as a ``{path: bytes}`` mapping.
 
         Validation happens before anything is written, and the write is a single
@@ -118,17 +116,23 @@ class Catalog:
         (PRD UC-01 and UC-04 exceptions).
         """
         payload_files = self._collect(source_dir, manifest, files)
-        parsed = parse_manifest(payload_files[MANIFEST_PATH].decode("utf-8"))
+        try:
+            manifest_text = payload_files[MANIFEST_PATH].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValidationError(
+                f"{MANIFEST_PATH} is not valid UTF-8 text ({exc.reason} at byte {exc.start}).",
+                field="frontmatter",
+            ) from exc
+        parsed = parse_manifest(manifest_text)
         shas, digest = digest_files(payload_files)
 
         # Version numbers are read-then-incremented, so two concurrent publishes
         # of the same skill can compute the same next number. The unique
-        # constraint on (skill_name, version) makes the database reject the loser
-        # instead of letting the history fork, and each retry opens a fresh
-        # transaction that re-reads the latest version and takes the next free
-        # number. Retrying also re-runs the identical-content check, so losing to
-        # a concurrent publish of the *same* bytes correctly becomes a no-op
-        # rather than a duplicate version.
+        # constraint on (skill_name, version) makes the database reject the
+        # loser, and each retry opens a fresh transaction that re-reads the
+        # latest version and takes the next free number. Retrying also re-runs
+        # the identical-content check, so losing to a concurrent publish of the
+        # same bytes becomes a no-op.
         conflict: DatabaseIntegrityError | None = None
         for _ in range(PUBLISH_ATTEMPTS):
             try:
@@ -152,12 +156,11 @@ class Catalog:
         with session_scope(self._sessions) as session:
             latest = repo.latest_version(session, parsed.name)
 
-            # Re-publishing byte-identical content is a no-op rather than a new
-            # version: retries and idempotent automation should not inflate the
-            # history a developer has to read. Note this compares against the
-            # *latest* version only -- deliberately reverting to an older
-            # version's content is a real publishing event and does get a new
-            # version number.
+            # Re-publishing byte-identical content is a no-op, so retries and
+            # idempotent automation do not inflate the history a developer has
+            # to read. This compares against the latest version only: reverting
+            # to an older version's content is a real publishing event and does
+            # get a new version number.
             if latest is not None and latest.content_digest == digest:
                 return PublishResult(
                     name=parsed.name,
@@ -260,8 +263,7 @@ class Catalog:
         """PRD FR-03: retrieve a skill, latest version unless one is named.
 
         The digest recorded at publish time is re-checked against the bytes
-        being returned, so storage drift fails loudly instead of handing back a
-        skill that is quietly not the one that was published.
+        being returned, so content that changed in storage raises an error.
         """
         with session_scope(self._sessions) as session:
             latest_number = repo.latest_version_number(session, name)
@@ -350,10 +352,9 @@ class Catalog:
     ) -> InstallResult:
         """Write a retrieved skill to disk, then verify what landed there.
 
-        This is what makes FR-03's "ready to use" literal: the developer ends up
-        with a skill directory, not a transcript of one. The digest is
-        recomputed from the files as written, so a truncated or mangled write is
-        caught here rather than discovered later.
+        FR-03 asks for the skill "ready to use", so the developer ends up with a
+        skill directory. The digest is recomputed from the files as written, so
+        a truncated or mangled write is caught here.
         """
         payload = self.get(name, version)
 
@@ -361,14 +362,40 @@ class Catalog:
         target = (root / payload.name) if into_subdirectory else root
         target = target.resolve()
 
-        if target.exists() and any(target.iterdir()) and not overwrite:
+        if target.is_dir() and any(target.iterdir()) and not overwrite:
             raise ValidationError(
                 f"{target} already exists and is not empty. Pass overwrite=True to replace "
                 "its contents.",
                 field="destination",
             )
 
+        if target.exists() and not target.is_dir():
+            raise ValidationError(
+                f"{target} is a file, not a directory to install into.", field="destination"
+            )
+
         target.mkdir(parents=True, exist_ok=True)
+
+        # A directory named after the skill belongs to the skill, so files left
+        # over from another version are removed: otherwise the result is a mix
+        # of two versions that matches neither. A --flat install shares its
+        # directory with whatever else is there, so nothing is deleted and the
+        # leftovers are reported.
+        leftovers = sorted(
+            p.relative_to(target).as_posix()
+            for p in target.rglob("*")
+            if (p.is_file() or p.is_symlink())
+            and p.relative_to(target).as_posix() not in payload.files
+        )
+        removed: list[str] = []
+        if into_subdirectory:
+            for path in leftovers:
+                (target / path).unlink()
+            for directory in sorted((p for p in target.rglob("*") if p.is_dir()), reverse=True):
+                if not any(directory.iterdir()):
+                    directory.rmdir()
+            removed, leftovers = leftovers, []
+
         written: list[str] = []
         for path, data in sorted(payload.files.items()):
             file_path = (target / path).resolve()
@@ -382,7 +409,16 @@ class Catalog:
             file_path.write_bytes(data)
             written.append(path)
 
-        on_disk = {path: (target / path).read_bytes() for path in written}
+        # A skill-named directory is re-read whole, so the check covers extra
+        # files as well as the ones just written.
+        if into_subdirectory:
+            on_disk = {
+                p.relative_to(target).as_posix(): p.read_bytes()
+                for p in target.rglob("*")
+                if p.is_file()
+            }
+        else:
+            on_disk = {path: (target / path).read_bytes() for path in written}
         _, recomputed = digest_files(on_disk)
         if recomputed != payload.content_digest:
             raise IntegrityError(
@@ -396,6 +432,8 @@ class Catalog:
             destination=str(target),
             files=written,
             content_digest=payload.content_digest,
+            removed=removed,
+            unrelated=leftovers,
         )
 
 

@@ -1,12 +1,11 @@
-"""Content hashing: how "complete and unchanged" becomes checkable.
+"""Content hashing, used to check that a skill is "complete and unchanged".
 
 PRD NFR-Consistency asks that a retrieved skill be "complete and unchanged from
-what was published, no silent loss or alteration", and gives the measurement
-method as "publish then retrieve; compare against the original". Rather than
-leave that to a reviewer's eye, every file is keyed by the SHA-256 of its bytes
-and every version carries a digest over its whole file set. Comparing two
-skills then reduces to comparing two 64-character strings, and retrieval can
-verify storage did not drift under it.
+what was published, no silent loss or alteration", measured by "publish then
+retrieve; compare against the original". Every file is keyed by the SHA-256 of
+its bytes and every version carries a digest over its whole file set, so
+comparing two skills means comparing two 64-character strings, and retrieval can
+verify that storage did not change underneath it.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import hashlib
 from collections.abc import Mapping
 
 #: Bumped if the canonical form below ever changes, so old digests stay
-#: interpretable instead of silently comparing unequal.
+#: interpretable.
 DIGEST_VERSION = "1"
 
 

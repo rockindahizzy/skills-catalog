@@ -1,13 +1,12 @@
 """Publishing under contention.
 
 Version numbers are read-then-incremented, so two publishes of the same skill
-can compute the same next number. The unique constraint on
-``(skill_name, version)`` means the database rejects the loser rather than
-letting the history fork, and the loser retries.
+can compute the same next number. The unique constraint on ``(skill_name,
+version)`` makes the database reject the loser, which then retries.
 
-These tests do not fake the collision. They make the first attempt read a
-*stale* latest version -- exactly what a loser in the race sees -- and let the
-real insert hit the real constraint. What is asserted is the recovery.
+These tests make the first attempt read a stale latest version, which is what a
+loser in the race sees, and let the real insert hit the real constraint. The
+assertions are about the recovery.
 """
 
 from __future__ import annotations
@@ -72,7 +71,7 @@ def test_losing_to_a_concurrent_publish_of_identical_content_is_a_no_op(
     """The retry re-runs the identical-content check, so it cannot duplicate.
 
     Two developers publishing the same bytes at the same time should end with
-    one version, not two identical ones.
+    one version.
     """
     first = catalog.publish(skill_dir)
     _edit(skill_dir, "\nSecond version.\n")
@@ -144,9 +143,9 @@ def test_an_integrity_error_that_is_not_a_version_conflict_still_surfaces(
 ) -> None:
     """The retry must not swallow a genuine constraint problem indefinitely.
 
-    A non-conflict database error is retried too -- the attempt cannot tell them
-    apart without parsing dialect-specific messages -- but it still ends as a
-    loud failure rather than a silent success.
+    A non-conflict database error is retried too, because the attempt cannot
+    tell them apart without parsing dialect-specific messages, but it still ends
+    as a failure.
     """
     from sqlalchemy.exc import IntegrityError as DatabaseIntegrityError
 
@@ -159,3 +158,37 @@ def test_an_integrity_error_that_is_not_a_version_conflict_still_surfaces(
         catalog.publish(skill_dir)
 
     assert catalog.count() == 0
+
+
+def test_real_processes_publishing_the_same_skill_at_once_each_get_a_version(
+    tmp_path: Path,
+) -> None:
+    """The tests above stage the race. This one runs it with separate processes."""
+    import os
+    import subprocess
+    import sys
+
+    url = f"sqlite+pysqlite:///{tmp_path / 'shared.db'}"
+    env = {**os.environ, "SKILLS_CATALOG_DB_URL": url}
+    writers = 6
+    for i in range(writers):
+        root = tmp_path / f"copy-{i}"
+        root.mkdir()
+        (root / "SKILL.md").write_text(f"---\nname: racer\ndescription: d\n---\n\nbody {i}\n")
+
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-m", "skills_catalog.cli", "publish", str(tmp_path / f"copy-{i}")],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for i in range(writers)
+    ]
+    failures = [p.communicate()[1].decode() for p in processes if p.wait() != 0]
+
+    assert not failures, failures[0]
+    with Catalog.open(url) as catalog:
+        history = catalog.history("racer")
+        assert [entry.version for entry in history] == list(range(1, writers + 1))
+        assert len({entry.content_digest for entry in history}) == writers

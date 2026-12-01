@@ -1,8 +1,7 @@
 """Domain errors.
 
-These are deliberately plain exceptions carrying human-readable messages: the
-MCP adapter turns them into text an assistant can relay to a developer verbatim,
-so the message *is* the user interface.
+Plain exceptions carrying human-readable messages. The MCP adapter passes the
+message to the assistant, which relays it to the developer verbatim.
 """
 
 from __future__ import annotations
@@ -51,10 +50,9 @@ class PublishConflict(CatalogError):
 
     Version numbers are read-then-incremented, so two publishes of the same
     skill can compute the same next number. The unique constraint on
-    ``(skill_name, version)`` means the database rejects the loser rather than
-    letting the history fork, and the loser retries. This is raised only when
-    every retry lost, which in practice means sustained contention on one skill
-    rather than an ordinary collision.
+    ``(skill_name, version)`` makes the database reject the loser, which then
+    retries. This is raised only when every retry lost, which in practice means
+    sustained contention on one skill.
     """
 
     def __init__(self, name: str, attempts: int) -> None:
@@ -69,7 +67,6 @@ class PublishConflict(CatalogError):
 class IntegrityError(CatalogError):
     """Stored content does not match the digest recorded when it was published.
 
-    PRD NFR-Consistency promises "no silent loss or alteration". Verifying the
-    digest on the way out is what makes that non-silent: we would rather fail
-    loudly than hand a developer a skill that drifted in storage.
+    PRD NFR-Consistency promises "no silent loss or alteration", so the digest
+    is verified on the way out and a mismatch raises this error.
     """

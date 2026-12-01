@@ -44,10 +44,10 @@ def test_ac2_manifest_and_supporting_files_come_back_unchanged(
 
 
 def test_ac2_frontmatter_keys_the_parser_ignores_still_survive(catalog: Catalog) -> None:
-    """"Unchanged" has to mean unchanged, including parts we do not model.
+    """"Unchanged" has to include the parts the parser does not model.
 
-    The manifest's raw bytes are stored, so an unrecognised key round-trips
-    rather than being dropped by a re-render.
+    The manifest's raw bytes are stored, so an unrecognised key round-trips and
+    is not dropped by a re-render.
     """
     manifest = (
         "---\n"
@@ -121,3 +121,48 @@ def test_install_can_write_an_earlier_version(
 
     assert result.version == 1
     assert "An extra instruction." not in (Path(result.destination) / "SKILL.md").read_text()
+
+
+def test_overwriting_an_install_removes_files_the_new_version_dropped(
+    catalog: Catalog, skill_dir: Path, tmp_path: Path
+) -> None:
+    """An overwritten install is the published version and nothing else."""
+    catalog.publish(skill_dir)
+    destination = tmp_path / "skills"
+    catalog.install("release-note-draft", destination)
+    (skill_dir / "templates" / "release-note.md").unlink()
+    (skill_dir / "checklist.md").write_text("- one\n")
+    catalog.publish(skill_dir)
+
+    result = catalog.install("release-note-draft", destination, overwrite=True)
+
+    installed = Path(result.destination)
+    on_disk = sorted(p.relative_to(installed).as_posix() for p in installed.rglob("*") if p.is_file())
+    assert on_disk == ["SKILL.md", "checklist.md"]
+    assert not (installed / "templates").exists()
+    assert result.removed == ["templates/release-note.md"]
+
+
+def test_a_flat_install_leaves_unrelated_files_alone_and_reports_them(
+    catalog: Catalog, skill_dir: Path, tmp_path: Path
+) -> None:
+    catalog.publish(skill_dir)
+    destination = tmp_path / "shared"
+    destination.mkdir()
+    (destination / "notes.txt").write_text("mine\n")
+
+    result = catalog.install(
+        "release-note-draft", destination, overwrite=True, into_subdirectory=False
+    )
+
+    assert (destination / "notes.txt").read_text() == "mine\n"
+    assert result.unrelated == ["notes.txt"]
+    assert result.removed == []
+
+
+def test_install_onto_a_file_is_rejected(catalog: Catalog, skill_dir: Path, tmp_path: Path) -> None:
+    catalog.publish(skill_dir)
+    (tmp_path / "release-note-draft").write_text("in the way\n")
+
+    with pytest.raises(ValidationError, match="not a directory"):
+        catalog.install("release-note-draft", tmp_path)

@@ -1,20 +1,17 @@
 """The MCP server: how a developer's AI assistant reaches the catalog.
 
 PRD decision D1 makes an AI assistant the access path, and the dependency table
-leaves *how* to the builder. MCP is the choice because it is the protocol the
-assistants in question already speak, so "Developer 2 asks their assistant" needs
-no bespoke integration -- registering this server is the whole setup.
+leaves the mechanism to the builder. MCP is used because assistants already
+speak it, so registering this server is the only setup needed.
 
-Note what this module is not: it holds no logic. Every function below is a
-signature, an error translation, and a bit of formatting over
-``skills_catalog.service.Catalog``. That is the point -- PRD section 9 warns that
-if assistant access "isn't available, the access model changes", so the catalog
-must not be entangled with it.
+This module holds no logic. Every function below is a signature, an error
+translation, and some formatting over ``skills_catalog.service.Catalog``. PRD
+section 9 warns that if assistant access "isn't available, the access model
+changes", so the catalog itself does not depend on MCP.
 
-Tool results are formatted text rather than JSON. The consumer is an assistant
-relaying to a human, and text is what survives that relay intact; a "not found"
-has to read as a sentence the assistant can repeat (FR-02 AC3, FR-03 AC3), not
-as an empty array it has to interpret.
+Tool results are formatted text, since the consumer is an assistant relaying to
+a human. A "not found" has to read as a sentence the assistant can repeat (FR-02
+AC3, FR-03 AC3).
 """
 
 from __future__ import annotations
@@ -44,10 +41,17 @@ it. Retrieval returns the latest version unless an earlier one is named, and
 `list_skill_versions` shows the history.
 """
 
-#: Text files are inlined in `get_skill` results up to this size; beyond it the
-#: assistant is told to use `install_skill` rather than being handed a wall of
-#: bytes that would crowd out the conversation.
+#: Text files are inlined in `get_skill` results up to this size. Beyond it the
+#: assistant is told to use `install_skill`, so a large file does not crowd out
+#: the conversation.
 INLINE_LIMIT = 20_000
+
+
+#: Up to this many skills, a search with no match also returns the whole
+#: catalog so the assistant can judge the descriptions itself. Past it the
+#: listing costs more context than it is worth, and the assistant is pointed at
+#: list_skills instead.
+INLINE_LISTING_MAX = 25
 
 
 def create_server(catalog: Catalog | None = None) -> MCPServer:
@@ -69,12 +73,19 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
     @server.tool(
         description=(
             "Search the skills catalog for published skills matching a described need. "
+            "Matching is on words, not meaning: a skill is found only if its name, "
+            "description or instructions contain a word from the query. So pass the "
+            "key words of the need plus likely synonyms (for an outage: 'incident "
+            "outage postmortem downtime') rather than a full sentence. "
             "Use this before concluding that no skill exists."
         ),
         annotations=read_only,
     )
     def search_skills(
-        query: Annotated[str, Field(description="What the user needs, in their own words.")],
+        query: Annotated[
+            str,
+            Field(description="Key words for what the user needs, with likely synonyms."),
+        ],
         limit: Annotated[int, Field(description="Maximum results.", ge=1, le=50)] = 10,
     ) -> str:
         try:
@@ -92,11 +103,30 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
                     f"No skills match {query!r}. The catalog is empty -- nothing has been "
                     "published yet."
                 )
-            return (
-                f"No skills in the catalog match {query!r}. "
-                f"There are {total} published skill(s); call list_skills to see them, or try "
-                "different wording."
-            )
+            if total > INLINE_LISTING_MAX:
+                return (
+                    f"No skills in the catalog match the words in {query!r}. "
+                    f"There are {total} published skill(s). Before telling the user "
+                    "nothing exists, retry with synonyms, or call list_skills and read "
+                    "the descriptions for one that meets the need under different wording."
+                )
+            # Word matching cannot tell that "outage" means "incident", but the
+            # assistant reading the descriptions can. While the catalog is small
+            # enough to show whole, show it. The reply still opens by saying
+            # nothing matched, and labels the listing as not being results, so
+            # that an unrelated skill is not relayed to the developer as a find.
+            lines = [
+                f"No skills in the catalog match the words in {query!r}.",
+                "",
+                f"For reference, these are all {total} published skill(s). They are NOT "
+                "search results. If one clearly meets the need under different wording, "
+                "offer it and say it was not a direct match. Otherwise tell the user "
+                "that no skill matches.",
+                "",
+            ]
+            for hit in cat.list_skills(INLINE_LISTING_MAX):
+                lines.append(f"- {hit.name} (v{hit.latest_version}) -- {hit.description}")
+            return "\n".join(lines)
 
         lines = [f"{len(hits)} skill(s) match {query!r}:", ""]
         for hit in hits:
@@ -195,7 +225,7 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
             result = cat.install(name, destination, version, overwrite=overwrite)
         except CatalogError as exc:
             return str(exc)
-        files = "\n".join(f"  {p}" for p in result.files)
+        files = "\n".join([*(f"  {p}" for p in result.files), *result.notes()])
         return (
             f"Installed {result.name} v{result.version} to {result.destination}\n"
             f"{files}\n"
@@ -241,13 +271,12 @@ def create_server(catalog: Catalog | None = None) -> MCPServer:
                 files=encoded or None,
             )
         except PublishConflict as exc:
-            # Not a rejection -- the skill was fine, the timing was not. Worded so
-            # the assistant retries rather than telling the developer to fix
-            # something that is not broken.
+            # The skill itself is valid and only the timing failed, so the
+            # message is worded for the assistant to retry.
             return str(exc)
         except CatalogError as exc:
-            # FR-01 AC3: the explanation is the value here, so it is passed
-            # through verbatim for the assistant to relay.
+            # FR-01 AC3: the explanation is passed through verbatim for the
+            # assistant to relay.
             return f"Rejected: {exc}"
 
         if not result.created:

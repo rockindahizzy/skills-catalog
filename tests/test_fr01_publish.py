@@ -66,7 +66,7 @@ def test_ac3_missing_field_is_rejected_with_an_explanation(
         catalog.publish(root)
 
     assert caught.value.field == field
-    # The message is the product here: it is what an assistant relays verbatim.
+    # An assistant relays this message verbatim, so it has to name the field.
     assert field in str(caught.value).lower()
 
 
@@ -118,3 +118,52 @@ def test_supporting_file_paths_cannot_escape_the_skill_directory(
         )
 
     assert caught.value.field == "files"
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ("description: >-\n  Extract text from PDFs.\n  Use when: the user has one.",
+         "Extract text from PDFs. Use when: the user has one."),
+        ("description: |\n  Deploy services\n  to kubernetes", "Deploy services\nto kubernetes"),
+        ("description: Deploy services\n  to kubernetes", "Deploy services to kubernetes"),
+        ("description: Does things\nallowed-tools:\n  - Read\n  - Bash", "Does things"),
+        ("allowed-tools:\n- Read\n- Bash\ndescription: Does things", "Does things"),
+    ],
+)
+def test_frontmatter_shapes_real_skills_use_are_accepted(
+    catalog: Catalog, frontmatter: str, expected: str
+) -> None:
+    """Folded, literal and wrapped descriptions, and list-valued keys."""
+    manifest = f"---\nname: real-skill\n{frontmatter}\n---\n\nbody\n"
+
+    catalog.publish(manifest=manifest)
+
+    payload = catalog.get("real-skill")
+    assert payload.description == expected
+    assert payload.manifest_text == manifest
+
+
+def test_a_nested_key_cannot_override_the_skills_name_or_description(catalog: Catalog) -> None:
+    manifest = (
+        "---\nname: outer\ndescription: The real description\n"
+        "metadata:\n  name: inner\n  description: nested one\n---\n\nbody\n"
+    )
+
+    result = catalog.publish(manifest=manifest)
+
+    assert result.name == "outer"
+    assert catalog.get("outer").description == "The real description"
+
+
+def test_a_manifest_that_is_not_utf8_is_rejected_with_an_explanation(
+    catalog: Catalog, tmp_path: Path
+) -> None:
+    root = tmp_path / "binary-skill"
+    root.mkdir()
+    (root / "SKILL.md").write_bytes(b"\xff\xfe---\nname: x\n")
+
+    with pytest.raises(ValidationError, match="UTF-8"):
+        catalog.publish(root)
+
+    assert catalog.count() == 0

@@ -1,10 +1,9 @@
 """The schema is managed, and the migrations match the models.
 
-The user's requirement was that the database could be swapped later, which means
-the schema has to be a managed, versioned thing rather than whatever
-``create_all`` last produced. Two risks come with that, and both are tested
-here: that the migration does not actually reverse, and that the models drift
-away from the migrations so a fresh database and a migrated one differ.
+The database has to be swappable later, so the schema is managed and versioned
+by Alembic. Two risks come with that and both are tested here: that the
+migration does not actually reverse, and that the models drift away from the
+migrations so a fresh database and a migrated one differ.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ def test_upgrade_creates_every_table(db_url: str) -> None:
 
 
 def test_downgrade_removes_every_table(db_url: str) -> None:
-    """A migration that cannot be reversed is a migration you cannot trust."""
+    """The initial migration must downgrade cleanly."""
     engine = create_db_engine(db_url)
     ensure_schema(engine)
 
@@ -48,8 +47,8 @@ def test_downgrade_removes_every_table(db_url: str) -> None:
 def test_models_and_migrations_have_not_drifted(db_url: str) -> None:
     """Autogenerate against a migrated database must find nothing to do.
 
-    This is the test that keeps ``models.py`` honest as the single definition of
-    the schema: if someone adds a column and forgets the migration, this fails.
+    If someone adds a column to ``models.py`` and forgets the migration, this
+    fails.
     """
     engine = create_db_engine(db_url)
     ensure_schema(engine)
@@ -65,7 +64,7 @@ def test_models_and_migrations_have_not_drifted(db_url: str) -> None:
 
 
 def test_schema_creation_is_idempotent(db_url: str) -> None:
-    """A second run must not fail -- the CLI and MCP server both call it."""
+    """A second run must not fail, since the CLI and MCP server both call it."""
     engine = create_db_engine(db_url)
     ensure_schema(engine)
     ensure_schema(engine)
@@ -77,7 +76,7 @@ def test_schema_creation_is_idempotent(db_url: str) -> None:
 def _code_only(source: str) -> str:
     """Source with docstrings and comments removed, string literals kept.
 
-    Prose has to be excluded or the module docstring explaining *why* FTS5 is
+    Prose has to be excluded or the module docstring explaining why FTS5 is
     avoided would itself trip the check. String literals must be kept, because
     raw SQL would hide in one.
     """
@@ -105,20 +104,17 @@ def _code_only(source: str) -> str:
 
 
 def test_no_raw_sql_or_dialect_specific_constructs_in_the_package() -> None:
-    """Portability, checked structurally rather than promised in a README.
+    """Nothing above the ORM layer uses SQLite-only features.
 
-    The point of the ORM layer is that nothing above it reaches for SQLite-only
-    features. FTS5 in particular is the tempting one, and would silently bind
-    the catalog to one backend. Checking this mechanically means the claim in
-    DESIGN.md cannot quietly stop being true.
+    FTS5 in particular would bind the catalog to one backend, so this check
+    keeps the portability claim in DESIGN.md true.
     """
     package = Path(__file__).resolve().parent.parent / "src" / "skills_catalog"
-    # Note: SQLAlchemy's ``autoincrement=`` keyword is portable and deliberately not
-    # listed; what would not be is hand-written dialect DDL or SQL.
+    # SQLAlchemy's ``autoincrement=`` keyword is portable, so it is not listed.
+    # Hand-written dialect DDL or SQL would not be.
     forbidden = ("fts5", "sqlite_master", "on conflict", "pragma ", "returning *")
-    # db.py is the one module allowed to know which backend it is talking to --
-    # that is its job. Confining dialect awareness to a single configuration
-    # module is what the rest of this assertion protects.
+    # db.py is the one module allowed to know which backend it is talking to, so
+    # it is exempt from this check.
     allowed_to_know = {"db.py"}
 
     offenders = []
@@ -134,11 +130,32 @@ def test_no_raw_sql_or_dialect_specific_constructs_in_the_package() -> None:
 def test_the_only_dialect_specific_code_is_guarded_by_a_dialect_check() -> None:
     """db.py may issue a SQLite PRAGMA, but only after checking the dialect.
 
-    Unguarded, it would fail on every other backend -- which is exactly the kind
-    of breakage a "portable" layer is supposed to prevent.
+    Unguarded, it would fail on every other backend.
     """
     source = Path(db.__file__).read_text()
     pragma_line = next(i for i, line in enumerate(source.splitlines()) if "PRAGMA" in line)
     preceding = "\n".join(source.splitlines()[:pragma_line])
 
     assert 'dialect.name != "sqlite"' in preceding
+
+
+def test_processes_starting_on_a_new_database_together_all_succeed(tmp_path: Path) -> None:
+    """Each assistant session starts its own server, so first runs can collide."""
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "SKILLS_CATALOG_DB_URL": f"sqlite+pysqlite:///{tmp_path / 'new.db'}"}
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-m", "skills_catalog.cli", "migrate"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(6)
+    ]
+
+    failures = [p.communicate()[1].decode() for p in processes if p.wait() != 0]
+
+    assert not failures, failures[0]

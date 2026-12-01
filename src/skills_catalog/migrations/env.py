@@ -5,8 +5,8 @@ Supports two ways of running:
 * standalone (``alembic upgrade head`` from the repo root), where the URL comes
   from ``alembic.ini`` or ``SKILLS_CATALOG_DB_URL``;
 * embedded (``skills_catalog.db.ensure_schema``), where an already-open
-  connection is handed in via ``config.attributes`` -- which is what lets
-  migrations run against in-memory SQLite in the test suite.
+  connection is handed in via ``config.attributes``, so migrations can run
+  against in-memory SQLite.
 """
 
 from __future__ import annotations

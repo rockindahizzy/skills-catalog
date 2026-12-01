@@ -1,9 +1,8 @@
 """Return types for the use cases.
 
-These exist so the adapters (MCP server, CLI) depend on plain data rather than
-on ORM objects bound to a live session. Keeping ORM instances out of the
-adapters is what allows the storage layer to change -- including the database
-itself -- without touching the assistant-facing surface.
+The adapters (MCP server, CLI) get plain data from the service layer, never ORM
+objects bound to a live session, so the storage layer can change without
+touching the assistant-facing surface.
 """
 
 from __future__ import annotations
@@ -50,8 +49,8 @@ class SkillPayload:
 class ChangeSummary:
     """What changed between a version and its predecessor.
 
-    PRD Goal 2 wants the change to be *visible*, not merely for old rows to
-    survive, so history reports this rather than only timestamps.
+    PRD Goal 2 asks for the change to be visible, so history reports the files
+    that differ as well as the timestamps.
     """
 
     added: list[str] = field(default_factory=list)
@@ -89,8 +88,7 @@ class PublishResult:
     """Outcome of PRD FR-01 / FR-04.
 
     ``created`` is False when the published content was byte-identical to the
-    current version, in which case no new version was recorded -- see
-    DESIGN.md on why re-publishing unchanged content is idempotent.
+    current version, in which case no new version was recorded.
     """
 
     name: str
@@ -110,3 +108,24 @@ class InstallResult:
     destination: str
     files: list[str]
     content_digest: str
+    #: Files from a previous install that are not part of this version and were
+    #: deleted, so the directory holds exactly the published skill.
+    removed: list[str] = field(default_factory=list)
+    #: Files in a ``--flat`` destination that are not part of the skill. They
+    #: are left alone, and the digest check does not cover them.
+    unrelated: list[str] = field(default_factory=list)
+
+    def notes(self) -> list[str]:
+        """Lines an adapter should show after the file list."""
+        lines = []
+        if self.removed:
+            lines.append(
+                f"Removed {len(self.removed)} file(s) left from another version: "
+                f"{', '.join(self.removed)}."
+            )
+        if self.unrelated:
+            lines.append(
+                f"{len(self.unrelated)} other file(s) in the destination are not part of "
+                "this skill and were left in place."
+            )
+        return lines

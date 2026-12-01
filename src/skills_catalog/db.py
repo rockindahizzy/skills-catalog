@@ -1,20 +1,19 @@
 """Engine, session factory, and schema management.
 
-Two things worth knowing:
+The database is chosen by URL. ``SKILLS_CATALOG_DB_URL`` selects the backend and
+the rest of the package is dialect-agnostic. SQLite is the default because it
+needs no server on a reviewer's machine.
 
-1. **The database is chosen by URL.** ``SKILLS_CATALOG_DB_URL`` selects the
-   backend; everything else in the package is dialect-agnostic. SQLite is only
-   the default because it needs no server on a reviewer's machine.
-2. **Alembic owns the schema.** ``ensure_schema`` runs ``upgrade head``
-   programmatically, so the CLI and the MCP server both work on a first run with
-   no manual migration step -- while still leaving a real migration history for
-   the next schema change. ``Base.metadata.create_all`` is deliberately not used
-   anywhere: two ways to create a schema is how the two drift apart.
+Alembic owns the schema. ``ensure_schema`` runs ``upgrade head``
+programmatically, so the CLI and the MCP server both work on a first run with no
+manual migration step. ``Base.metadata.create_all`` is not used anywhere, so
+there is only one way a schema gets created.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -23,9 +22,13 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 ENV_VAR = "SKILLS_CATALOG_DB_URL"
+#: How many times a first run retries the migration when another process is
+#: creating the schema at the same moment (about three seconds in total).
+SCHEMA_ATTEMPTS = 6
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
 
@@ -53,8 +56,7 @@ def _enable_sqlite_foreign_keys(engine: Engine) -> None:
     """SQLite ignores foreign keys unless asked, and does so silently.
 
     Without this the referential integrity declared in ``models.py`` would be
-    enforced on Postgres and quietly not on the default backend -- exactly the
-    class of difference that makes a "portable" app fail on the swap.
+    enforced on Postgres and not on the default backend.
     """
     if engine.dialect.name != "sqlite":
         return
@@ -80,9 +82,22 @@ def alembic_config(url: str, *, connection: Connection | None = None) -> Config:
 
 
 def ensure_schema(engine: Engine) -> None:
-    """Bring the database up to the latest migration."""
-    with engine.begin() as connection:
-        command.upgrade(alembic_config(str(engine.url), connection=connection), "head")
+    """Bring the database up to the latest migration.
+
+    Every assistant session starts its own server, so two processes can reach a
+    brand new database together and both try to create the tables. One of them
+    fails with "already exists". It waits and runs the upgrade again, which
+    does nothing once the other process has finished.
+    """
+    for attempt in range(SCHEMA_ATTEMPTS):
+        try:
+            with engine.begin() as connection:
+                command.upgrade(alembic_config(str(engine.url), connection=connection), "head")
+            return
+        except DBAPIError:
+            if attempt == SCHEMA_ATTEMPTS - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
@@ -94,8 +109,7 @@ def session_scope(factory: sessionmaker[Session]) -> Iterator[Session]:
     """A transaction that commits on success and rolls back on any exception.
 
     PRD UC-01/UC-04 require that a rejected publish leaves nothing partial
-    behind; a single enclosing transaction per use case is how that is
-    guaranteed, rather than by remembering to clean up.
+    behind, so each use case runs in a single enclosing transaction.
     """
     session = factory()
     try:

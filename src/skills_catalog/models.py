@@ -1,14 +1,13 @@
 """SQLAlchemy models: the single definition of the catalog's schema.
 
-Portability is a design goal (see DESIGN.md), so this module sticks to types and
-constructs every mainstream dialect supports -- ``String``, ``Text``,
-``Integer``, ``LargeBinary``, ``DateTime(timezone=True)``. There is no
-dialect-specific DDL, no SQLite full-text search, and no raw SQL anywhere in the
-package. Pointing ``SKILLS_CATALOG_DB_URL`` at Postgres is therefore a
-configuration change rather than a rewrite.
+Portability is a design goal (see DESIGN.md), so this module uses only types
+every mainstream dialect supports: ``String``, ``Text``, ``Integer``,
+``LargeBinary`` and ``DateTime(timezone=True)``. There is no dialect-specific
+DDL, no SQLite full-text search, and no raw SQL anywhere in the package, so
+pointing ``SKILLS_CATALOG_DB_URL`` at Postgres is a configuration change.
 
-Alembic owns schema *evolution*; this module owns schema *shape*. A test asserts
-the two agree (``tests/test_migrations.py``).
+This module defines the schema and the Alembic migrations apply it. A test
+asserts the two agree (``tests/test_migrations.py``).
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ class Base(DeclarativeBase):
 
 
 class Skill(Base):
-    """A named skill. Identity only -- all content lives on its versions."""
+    """A named skill. Identity only; all content lives on its versions."""
 
     __tablename__ = "skills"
 
@@ -60,9 +59,8 @@ class SkillVersion(Base):
     """An immutable point-in-time state of a skill (PRD glossary: Version).
 
     Nothing here is ever updated in place. Publishing an existing name inserts a
-    new row with ``version + 1``; prior rows are retained, which is what makes
-    PRD Goal 2 ("history is retained and inspectable") true by construction
-    rather than by convention.
+    new row with ``version + 1`` and prior rows are retained, which satisfies
+    PRD Goal 2 ("history is retained and inspectable").
     """
 
     __tablename__ = "skill_versions"
@@ -79,10 +77,10 @@ class SkillVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    # A *projection* of the manifest, kept for search and for showing a result
+    # A projection of the manifest, kept for search and for showing a result
     # without reading blobs. The manifest's raw bytes are stored as a file like
-    # any other (path "SKILL.md"), which is what keeps retrieval byte-exact and
-    # preserves frontmatter keys this version of the code does not understand.
+    # any other (path "SKILL.md"), so retrieval is byte-exact and frontmatter
+    # keys this version of the code does not understand are preserved.
     description: Mapped[str] = mapped_column(Text, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
 
@@ -104,9 +102,7 @@ class Blob(Base):
 
     Keyed by SHA-256, so re-publishing a version whose template did not change
     stores no new bytes, and the key doubles as the integrity check. Blobs live
-    in the database rather than on disk so the whole catalog stays one movable
-    artifact -- see DESIGN.md for why that trade-off is right for this exercise
-    and wrong at scale.
+    in the database so the whole catalog stays one movable file (see DESIGN.md).
     """
 
     __tablename__ = "blobs"

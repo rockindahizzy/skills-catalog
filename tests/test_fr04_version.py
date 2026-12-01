@@ -105,8 +105,8 @@ def test_ac3_an_earlier_version_can_be_asked_for(catalog: Catalog, skill_dir: Pa
 def test_republishing_identical_content_is_idempotent(catalog: Catalog, skill_dir: Path) -> None:
     """A retry should not inflate the history a developer has to read.
 
-    See DESIGN.md: this compares against the latest version only, so a
-    deliberate revert is still a real publishing event.
+    This compares against the latest version only, so a deliberate revert is
+    still a real publishing event.
     """
     catalog.publish(skill_dir)
 

@@ -1,9 +1,8 @@
 """Shared fixtures.
 
 Every test gets its own migrated SQLite file under ``tmp_path``, so the suite
-exercises the same schema-creation path a reviewer's first run does -- Alembic,
-not ``create_all``. If those two could diverge, the tests would be proving
-something the application never does.
+creates its schema with Alembic, the same way a reviewer's first run does, and
+never with ``create_all``.
 """
 
 from __future__ import annotations

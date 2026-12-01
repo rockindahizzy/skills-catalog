@@ -2,8 +2,8 @@
 
 Everything above this layer deals in domain objects and plain data, so swapping
 the backing store means rewriting this file and nothing else. Queries use the
-SQLAlchemy ORM exclusively -- no raw SQL, no dialect-specific constructs -- so
-in practice the swap is a URL change rather than a rewrite.
+SQLAlchemy ORM only, with no raw SQL or dialect-specific constructs, so moving
+to another SQL database should be a URL change.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from .models import Blob, Skill, SkillVersion, VersionFile
 
 
 def now() -> datetime:
-    """Timezone-aware UTC. Naive datetimes are a portability trap."""
+    """Timezone-aware UTC, since naive datetimes behave differently across
+    backends.
+    """
     return datetime.now(timezone.utc)
 
 
@@ -25,9 +27,8 @@ def as_utc(value: datetime) -> datetime:
     """Normalise a timestamp read back from the database to UTC-aware.
 
     SQLite has no timezone-aware type, so a value stored as UTC-aware comes back
-    naive; Postgres returns it aware. Normalising here means callers see the same
-    thing on every backend instead of discovering the difference at the point
-    where a timestamp gets formatted.
+    naive, while Postgres returns it aware. Normalising here means callers see
+    the same thing on every backend.
     """
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
@@ -95,7 +96,7 @@ def list_versions(session: Session, name: str, *, with_files: bool = False) -> l
 
 
 def latest_versions(session: Session) -> list[SkillVersion]:
-    """The newest version of every skill -- the set search looks at."""
+    """The newest version of every skill, which is the set search looks at."""
     newest = (
         select(SkillVersion.skill_name, func.max(SkillVersion.version).label("version"))
         .group_by(SkillVersion.skill_name)

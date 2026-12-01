@@ -1,8 +1,8 @@
 """The skill format: ``SKILL.md`` plus optional supporting files.
 
-We adopt the Agent Skill convention already used by Claude Code and similar
-assistants -- a Markdown file whose YAML frontmatter carries ``name`` and
-``description`` and whose body is the instruction text:
+This is the Agent Skill convention already used by Claude Code and similar
+assistants: a Markdown file whose YAML frontmatter carries ``name`` and
+``description`` and whose body is the instruction text.
 
     ---
     name: release-note-draft
@@ -11,14 +11,15 @@ assistants -- a Markdown file whose YAML frontmatter carries ``name`` and
 
     Given a list of merged PRs, group them by type and write ...
 
-Using the real-world format rather than inventing one means a retrieved skill is
-immediately usable: it drops into a skills directory and works.
+Because it is an existing format, a retrieved skill can be dropped into a skills
+directory and used as it is.
 
-Only a small, predictable subset of YAML is parsed (``key: value`` scalars, with
-optional surrounding quotes). That is a deliberate limit, not an oversight: the
-*raw* manifest bytes are what get stored and returned, so any frontmatter key
-this parser does not understand still survives a publish/retrieve round trip
-untouched. The parse exists to validate and to feed search, not to re-render.
+Only a small subset of YAML is interpreted: top-level ``key: value`` scalars,
+including ones wrapped or written as ``>`` / ``|`` blocks. Lists and nested
+mappings are accepted and passed over. The raw manifest bytes are what get stored and returned, so
+a frontmatter key this parser does not understand still survives a
+publish/retrieve round trip. The parsed fields are used for validation and
+search only.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ class Manifest:
     description: str
     body: str
     #: Frontmatter keys beyond name/description, kept so callers can show them.
-    #: Not used for storage -- the raw bytes are stored verbatim.
+    #: Not used for storage, since the raw bytes are stored verbatim.
     extra: dict[str, str]
 
 
@@ -68,21 +69,51 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
             field="frontmatter",
         )
 
-    meta: dict[str, str] = {}
+    # Only unindented lines are keys. An indented line, or a "- item" line,
+    # continues the key above it, so a nested mapping such as
+    # "metadata:\n  name: other" cannot override the skill's own name, and
+    # block scalars and lists are accepted without being interpreted.
+    entries: dict[str, tuple[str, list[str]]] = {}
+    current: str | None = None
     for lineno, raw_line in enumerate(match.group("meta").splitlines(), start=2):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
+        continuation = raw_line[0] in " \t" or line == "-" or line.startswith("- ")
+        if continuation and current is not None:
+            entries[current][1].append(line)
+            continue
         key, separator, value = line.partition(":")
-        if not separator:
+        if continuation or not separator:
             raise ValidationError(
                 f"{MANIFEST_PATH} line {lineno}: expected 'key: value' in the frontmatter, "
                 f"got {raw_line.strip()!r}.",
                 field="frontmatter",
             )
-        meta[key.strip()] = _unquote(value.strip())
+        current = key.strip()
+        entries[current] = (value.strip(), [])
 
+    meta = {key: _scalar(value, extra) for key, (value, extra) in entries.items()}
     return meta, text[match.end() :]
+
+
+def _scalar(value: str, continuation: list[str]) -> str:
+    """Collapse one frontmatter entry to the text it carries.
+
+    Covers the shapes real skills use for a description: a single line, a
+    plain scalar wrapped over several lines, and the folded (``>``) and
+    literal (``|``) block styles. Lists and nested mappings are kept as their
+    raw lines, which is enough since only name and description are read.
+    """
+    if not continuation:
+        return _unquote(value)
+    if value[:1] == "|" and value.rstrip("+-0123456789") == "|":
+        return "\n".join(continuation)
+    if value[:1] == ">" and value.rstrip("+-0123456789") == ">":
+        return " ".join(continuation)
+    if not value:
+        return "\n".join(continuation)
+    return _unquote(" ".join([value, *continuation]))
 
 
 def _unquote(value: str) -> str:
@@ -138,11 +169,10 @@ def parse_manifest(text: str) -> Manifest:
 def validate_relative_path(path: str) -> str:
     """Normalise and check a supporting file's path.
 
-    Catalog contents get written onto *another* developer's disk by
-    ``install``, so a path that escapes the destination directory is a real
-    hazard even though the PRD defers authentication (section 8). Rejecting at
-    publish time means a malicious path never enters the catalog at all, rather
-    than relying on every future reader to re-check.
+    ``install`` writes catalog contents onto another developer's disk, so a path
+    that escapes the destination directory is a hazard even though the PRD
+    defers authentication (section 8). Rejecting it at publish time keeps it out
+    of the catalog entirely.
     """
     if "\x00" in path:
         raise ValidationError(f"File path {path!r} contains a null byte.", field="files")

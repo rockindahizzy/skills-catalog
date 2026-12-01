@@ -4,8 +4,7 @@ Consistency: "A retrieved skill is complete and unchanged from what was
 published, no silent loss or alteration."
 Measurement method: "Publish then retrieve; compare against the original."
 
-That measurement method is implemented literally below, rather than left to a
-reviewer's eye.
+The tests below implement that measurement method directly.
 """
 
 from __future__ import annotations
@@ -78,8 +77,8 @@ def test_digest_identifies_identical_content_across_skills(catalog: Catalog) -> 
     first = catalog.publish(manifest=body.format(name="alpha"))
     second = catalog.publish(manifest=body.format(name="beta"))
 
-    # Different manifests (the name differs), so the digests must differ --
-    # otherwise the digest would not distinguish two genuinely different skills.
+    # Different manifests (the name differs), so the digests must differ.
+    # Otherwise the digest would not distinguish two different skills.
     assert first.content_digest != second.content_digest
 
 
@@ -107,11 +106,10 @@ def test_digest_ordering_does_not_depend_on_insertion_order() -> None:
 def test_retrieval_refuses_to_return_content_that_drifted_in_storage(
     catalog: Catalog, skill_dir: Path
 ) -> None:
-    """"No silent loss or alteration" -- so alteration must be loud.
+    """"No silent loss or alteration", so alteration must raise an error.
 
     Corrupting a blob behind the catalog's back simulates storage drift. The
-    recorded digest no longer matches, and retrieval must fail rather than hand
-    back a skill that is not the one that was published.
+    recorded digest no longer matches, so retrieval must fail.
     """
     catalog.publish(skill_dir)
     with catalog.engine.begin() as connection:
@@ -130,9 +128,8 @@ def test_retrieval_refuses_to_return_content_that_drifted_in_storage(
 def test_assistant_mediated_access_needs_no_domain_change() -> None:
     """NFR "Assistant-mediated access", checked structurally.
 
-    The service layer must not import the MCP stack: the assistant is an access
-    path, and PRD section 9 warns that path may change. If this ever fails,
-    the layering has leaked.
+    The service layer must not import the MCP stack, because the assistant is an
+    access path that PRD section 9 warns may change.
     """
     import skills_catalog.service as service
     import skills_catalog.manifest as manifest
